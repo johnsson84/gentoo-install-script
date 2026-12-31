@@ -57,8 +57,12 @@ implemented until the lead agrees.
 - Lead decisions (2026-12-31):
   - Target is the **minimal installation CD** (default handbook media).
     Distribution: the lead puts the script on a USB stick, boots the
-    minimal image, copies the script over to the live image, and runs it
-    there. No installation step, no pip, no extra packages.
+    minimal image, **copies the script to `/root` on the live image, and
+    runs it from there** — not directly from the USB (FAT32 has no
+    executable permissions, `.pyc` writes fail, and unmounting the stick
+    mid-install would remove the running script). No installation step,
+    no pip, no extra packages. Copy instructions live in `README.md`.
+    State and logs go under `/root` on the live image.
   - Framework: **Python 3, standard library only** — `curses` for the TUI,
     `subprocess` for handbook commands, JSON for state. `dialog`/`whiptail`
     are not on the minimal image; Textual needs pip + network. Python and
