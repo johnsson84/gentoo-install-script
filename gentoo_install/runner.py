@@ -88,8 +88,18 @@ def run_command(
     log_dir: str | Path,
     dry_run: bool = False,
     suspend: SuspendFactory | None = None,
+    announce: str | None = None,
 ) -> RunResult:
-    """Run ``argv``, teeing output to a log file and capturing the exit code."""
+    """Run ``argv``, teeing output to a log file and capturing the exit code.
+
+    Stdout is streamed character-by-character (``read(1)``) so prompts
+    without a trailing newline -- e.g. cryptsetup's ``Type 'YES'``
+    confirmation -- appear on the real terminal immediately instead of
+    waiting for a line boundary. When ``announce`` is given it is
+    printed to the real terminal (while suspended) and written to the
+    log before the command runs, so the user knows what prompt to
+    expect. No input is handled or stored by this function.
+    """
     command = list(argv)
     if not command:
         raise ValueError("run_command requires a non-empty argv")
@@ -98,6 +108,11 @@ def run_command(
     with _suspend_context(suspend):
         with log_path.open("w", encoding="utf-8", errors="replace") as log:
             _write_header(log, command=command, dry_run=dry_run)
+            if announce:
+                sys.stdout.write(announce.rstrip("\n") + "\n")
+                sys.stdout.flush()
+                log.write(announce.rstrip("\n") + "\n")
+                log.flush()
             if dry_run:
                 line = f"[dry-run] would run: {_display(command)}\n"
                 sys.stdout.write(line)
@@ -123,10 +138,15 @@ def run_command(
                                  log_path=log_path, dry_run=False)
             try:
                 assert proc.stdout is not None
-                for line in proc.stdout:
-                    sys.stdout.write(line)
+                # Character-by-character: prompts without a trailing
+                # newline must surface immediately, not on line end.
+                while True:
+                    char = proc.stdout.read(1)
+                    if not char:
+                        break
+                    sys.stdout.write(char)
                     sys.stdout.flush()
-                    log.write(line)
+                    log.write(char)
                     log.flush()
                 returncode = proc.wait()
             except KeyboardInterrupt:

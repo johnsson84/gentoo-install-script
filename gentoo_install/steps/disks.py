@@ -5,15 +5,19 @@ It
 * lists whole disks parsed from ``lsblk -J`` (read-only),
 * lets the user edit a GPT layout in the UI (curses or plain text),
 * builds the handbook-ordered command plan as a pure function, and
-* on Finalize, after showing the plan and confirming, **executes** the
-  plan in order (Round 4b) via :func:`runner.run_command`.
+* on Finalize, after confirming a layout summary, **executes** the
+  plan (Round 4b) via :func:`runner.run_command`, in two phases:
+  phase 1 (wipe/partitions, swap, encryption, filesystems), then an
+  intermediate Mount now / Back to partitioning menu, then phase 2
+  (mkdir/mounts).
 
 Execution stops at the first failing command or failed verification;
-``state.data["disks"]`` gains ``executed: true`` only after every
-command and verification succeeds. Retry re-runs the whole step and
-Finalize re-executes from the start (re-confirmed) -- there is no
-partial-resume. ``--dry-run`` Finalize prints the plan and executes
-nothing, returning rc 1. Destructive execution is lead-VM-tested only;
+``state.data["disks"]`` gains ``partitioned: true`` after phase 1
+and ``executed: true`` only after phase 2 succeeds. Retry re-runs
+the whole step and Finalize re-executes from the start (re-confirmed)
+-- there is no partial-resume. ``--dry-run`` Finalize shows only the
+layout summary and executes nothing, returning rc 1. Destructive
+execution is lead-VM-tested only;
 tests simulate ``runner`` entirely.
 The manual path drops to a shell (banner via :func:`runner.run_shell`)
 and, on return, asks whether to mark the step finished; confirming
@@ -42,7 +46,6 @@ from __future__ import annotations
 import json
 import re
 import shlex
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -397,6 +400,13 @@ def build_plan(disk: Disk, layout: DiskLayout) -> list[list[str]]:
                      label, filesystem, start, end])
     plan.append(["parted", "-s", "-a", "optimal", disk.device, "set", "1", "esp", "on"])
 
+    # 1b. Clear stale filesystem signatures on every new partition
+    # device, after partitioning and before any mkswap/mkfs/cryptsetup
+    # (a re-run on a previously used disk would otherwise hit stale
+    # signatures from the old layout).
+    for _label, _filesystem, _size_mib, device in table:
+        plan.append(["wipefs", "-a", device])
+
     # 2. Swap, activated before any mounting.
     if layout.swap.enabled:
         swap_dev = by_label["swap"][1]
@@ -459,6 +469,84 @@ def format_plan(disk: Disk, layout: DiskLayout, plan: list[list[str]]) -> list[s
     return lines
 
 
+# Announcements printed on the real terminal (while suspended) just
+# before a cryptsetup command runs, so the user knows what prompt to
+# expect. Passphrases are typed by cryptsetup directly on the real
+# terminal; they are never handled or stored anywhere here.
+LUKS_FORMAT_ANNOUNCE = (
+    "cryptsetup luksFormat: cryptsetup will now ask you to type YES "
+    "in capital letters to confirm overwriting the disk, and then to "
+    "set a passphrase. Type the passphrase when prompted."
+)
+LUKS_OPEN_ANNOUNCE = (
+    "cryptsetup luksOpen: cryptsetup will now ask for the passphrase "
+    "you just set. Type the passphrase when prompted."
+)
+# Summary prefix used to signal "return to the partitioning editor"
+# from _execute_plan (see _layout_editor). Kept as a constant so the
+# editor and tests agree on the signal without a new result type.
+BACK_TO_PARTITIONING_SUMMARY = "Back to partitioning:"
+
+
+def parse_mounted_under(text: str, base: str = MOUNT_POINT) -> list[str]:
+    """Mountpoints under ``base`` in ``mount`` output, deepest first.
+
+    Parses ``mount`` lines of the form ``<device> on <mountpoint> type
+    ...``. Only ``base`` itself and paths below it are returned, in
+    unmount order: deepest mountpoints first, and for equal depths
+    the last-mounted (latest in the output) first. Duplicates are
+    dropped, keeping the first occurrence.
+    """
+    found: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for index, line in enumerate(text.splitlines()):
+        parts = line.split()
+        if len(parts) < 3 or parts[1] != "on":
+            continue
+        mountpoint = parts[2]
+        if mountpoint != base and not mountpoint.startswith(base + "/"):
+            continue
+        if mountpoint in seen:
+            continue
+        seen.add(mountpoint)
+        found.append((index, mountpoint))
+    found.sort(key=lambda item: (-item[1].count("/"), -item[0]))
+    return [mountpoint for _index, mountpoint in found]
+
+
+def layout_summary_lines(disk: Disk, layout: DiskLayout, plan: list[list[str]]) -> list[str]:
+    """Human-readable layout summary for the Finalize confirmation."""
+    size = disk.size_text or format_mib(disk.size_mib)
+    home = ("off" if not layout.home.enabled else
+            f"{layout.home.filesystem}, {format_mib(layout.home.size_mib or 0)}")
+    swap = "off" if not layout.swap.enabled else format_mib(layout.swap.size_mib or 0)
+    return [
+        f"Disk: /dev/{disk.name} ({size})",
+        f"  /efi: FAT32, {format_mib(layout.efi.size_mib or 0)}",
+        f"  /boot: ext4, {format_mib(layout.boot.size_mib or 0)}",
+        f"  swap: {swap}",
+        f"  /home: {home}",
+        f"  /: {layout.root.filesystem}, {format_mib(root_size_mib(disk, layout))}",
+        f"  Encrypt?: {'yes' if layout.encrypt else 'no'}",
+        f"  Commands: {len(plan)}",
+    ]
+
+
+def split_plan(plan: list[list[str]]) -> tuple[list[list[str]], list[list[str]]]:
+    """Split ``plan`` into (phase 1, phase 2).
+
+    Phase 1 is everything before the first ``mkdir``/``mount`` command
+    (wipe, partitions, per-partition wipefs, swap, encryption,
+    filesystems); phase 2 is the ``mkdir``/``mount`` commands from
+    there on. Plans are built in that order, so the first mkdir/mount
+    is a reliable boundary.
+    """
+    for index, command in enumerate(plan):
+        if command and command[0] in ("mkdir", "mount"):
+            return list(plan[:index]), list(plan[index:])
+    return list(plan), []
+
+
 # ---------------------------------------------------------------------------
 # Step
 # ---------------------------------------------------------------------------
@@ -469,7 +557,7 @@ class DisksStep(Step):
     description = (
         "Choose a disk and edit a GPT layout, then Finalize to execute "
         "the full plan (destructive: wipes the disk, partitions, "
-        "formats and mounts it). The plan is shown and confirmed "
+        "formats and mounts it). The layout summary is confirmed "
         "first; a failure stops immediately. You can also do it "
         "manually in the shell and mark this step finished."
     )
@@ -529,14 +617,15 @@ class DisksStep(Step):
             ctx.state.data["disks"] = data
 
     @staticmethod
-    def _clear_executed_claim(ctx: StepContext) -> None:
-        """Drop any stale ``executed`` claim from ``state.data["disks"]``.
+    def _clear_execution_claims(ctx: StepContext) -> None:
+        """Drop stale ``executed``/``partitioned`` claims from state.
 
-        Called when execution starts, before any plan command runs, so a
-        failed re-execution cannot leave a previous ``executed: true``
-        behind. Only the ``executed`` key is removed; other recorded
-        fields are left untouched. ``executed: true`` is re-recorded
-        only after every command and verification succeeds.
+        Called when execution starts, before any plan command runs, so
+        a failed re-execution cannot leave a previous ``executed: true``
+        or ``partitioned: true`` behind. Only those two keys are
+        removed; other recorded fields are left untouched.
+        ``partitioned: true`` is re-recorded only after phase 1
+        succeeds and ``executed: true`` only after phase 2 succeeds.
         """
         state = getattr(ctx, "state", None)
         data = getattr(state, "data", None) if state is not None else None
@@ -544,6 +633,20 @@ class DisksStep(Step):
             disks = data.get("disks")
             if isinstance(disks, dict):
                 disks.pop("executed", None)
+                disks.pop("partitioned", None)
+
+    # Kept as an alias: older callers/tests used this name.
+    _clear_executed_claim = _clear_execution_claims
+
+    @staticmethod
+    def _announce_for(command: list[str]) -> str | None:
+        """Terminal announcement for cryptsetup prompts, else ``None``."""
+        if len(command) >= 2 and command[0] == "cryptsetup":
+            if command[1] == "luksFormat":
+                return LUKS_FORMAT_ANNOUNCE
+            if command[1] == "luksOpen":
+                return LUKS_OPEN_ANNOUNCE
+        return None
 
     # -- 4b execution --------------------------------------------------------
 
@@ -676,46 +779,79 @@ class DisksStep(Step):
                     detail=f"{mountpoint} is not mounted.")
         return None
 
-    def _execute_plan(self, ctx: StepContext, disk: Disk,
-                      layout: DiskLayout, plan: list[list[str]]) -> RunResult:
-        """Execute ``plan`` in order; rc 0 only after every stage succeeds.
+    # -- pre-flight --------------------------------------------------------
 
-        Each command runs via :func:`runner.run_command` with the TUI
-        suspended (output streamed to the real terminal, so
-        ``cryptsetup luksFormat`` prompts there, never in the TUI, and
-        passphrases are never stored). On the first non-zero exit code
-        execution stops immediately and a failure result naming the
-        stage and command is returned; ``executed: true`` is recorded
-        only after all commands and verifications pass. In
-        ``--dry-run`` mode this refuses to execute anything (rc 1,
-        without calling the runner) as a defence-in-depth guard --
-        Finalize normally handles dry-run separately, printing the
-        plan and returning rc 1. Any stale ``executed`` claim is
-        dropped before the first plan command runs, so a failed
-        re-execution cannot leave ``executed: true`` behind.
+    def _preflight(self, ctx: StepContext) -> RunResult | None:
+        """Clean up leftovers from a previous run before phase 1.
+
+        Unmounts any existing mounts under ``/mnt/gentoo`` (deepest
+        first, stopping on the first failure), then closes open LUKS
+        mappers ``root``/``home`` -- but only after a read-only
+        existence check (``test -e /dev/mapper/<name>``). Returns a
+        failure result on the first problem, ``None`` when clean.
+        Assumes non-dry-run (``_execute_plan`` guards dry-run first).
         """
-        if ctx.dry_run:
-            return self._result(
-                ctx, returncode=1,
-                message="gentoo-install disks: [dry-run] plan for "
-                        f"/dev/{disk.name} ({len(plan)} commands) shown "
-                        "only, nothing executed.",
-                summary="[dry-run] _execute_plan refused to run in "
-                        f"dry-run mode: the plan for /dev/{disk.name} "
-                        f"({len(plan)} commands) was not executed and "
-                        "nothing was recorded as executed.")
-        self._clear_executed_claim(ctx)
-        expected_partitions = sum(
-            1 for cmd in plan if cmd and cmd[0] == "parted" and "mkpart" in cmd)
-        partitioning_indices = [i for i, cmd in enumerate(plan)
-                               if cmd and cmd[0] in ("wipefs", "parted")]
-        partitioning_end = partitioning_indices[-1] if partitioning_indices else -1
-        mountpoints = [cmd[2] for cmd in plan if cmd and cmd[0] == "mount" and len(cmd) >= 3]
-        mounts_done = 0
-        for index, command in enumerate(plan):
+        capture = runner.capture_command(
+            ["mount"], log_dir=ctx.log_dir, dry_run=False,
+            suspend=ctx.suspended)
+        if capture.returncode != 0:
+            return self._execution_failure(
+                ctx, stage="pre-flight", command=["mount"],
+                returncode=capture.returncode, log_path=capture.log_path,
+                detail="Could not list current mounts to check for "
+                       "existing /mnt/gentoo mounts; refusing to continue.")
+        for mountpoint in parse_mounted_under(capture.stdout):
+            command = ["umount", mountpoint]
             result = runner.run_command(
                 list(command), log_dir=ctx.log_dir, dry_run=False,
                 suspend=ctx.suspended)
+            if result.returncode != 0:
+                return self._execution_failure(
+                    ctx, stage="pre-flight", command=command,
+                    returncode=result.returncode, log_path=result.log_path,
+                    detail=f"Could not unmount {mountpoint} from a "
+                           "previous run; execution stopped before "
+                           "partitioning.")
+        for name in ("root", "home"):
+            check = ["test", "-e", f"/dev/mapper/{name}"]
+            capture = runner.capture_command(
+                check, log_dir=ctx.log_dir, dry_run=False,
+                suspend=ctx.suspended)
+            if capture.returncode != 0:
+                continue  # mapper not open: nothing to close
+            command = ["cryptsetup", "close", name]
+            result = runner.run_command(
+                list(command), log_dir=ctx.log_dir, dry_run=False,
+                suspend=ctx.suspended)
+            if result.returncode != 0:
+                return self._execution_failure(
+                    ctx, stage="pre-flight", command=command,
+                    returncode=result.returncode, log_path=result.log_path,
+                    detail=f"Could not close the open LUKS mapper "
+                           f"{name!r} from a previous run; execution "
+                           "stopped before partitioning.")
+        return None
+
+    def _run_phase1(self, ctx: StepContext, disk: Disk,
+                    phase1: list[list[str]]) -> RunResult | None:
+        """Run phase 1 (wipe/partitions, swap, encryption, filesystems).
+
+        Cryptsetup commands get a terminal ``announce`` so the user
+        knows what prompt to expect. Verifies the partition count
+        after the last partitioning command and each mapper after
+        its ``luksOpen``. Returns a failure result on the first
+        problem, ``None`` on success.
+        """
+        expected_partitions = sum(
+            1 for cmd in phase1 if cmd and cmd[0] == "parted" and "mkpart" in cmd)
+        partitioning_indices = [i for i, cmd in enumerate(phase1)
+                               if cmd and cmd[0] in ("wipefs", "parted")]
+        partitioning_end = partitioning_indices[-1] if partitioning_indices else -1
+        for index, command in enumerate(phase1):
+            result = runner.run_command(
+                list(command), log_dir=ctx.log_dir, dry_run=False,
+                suspend=ctx.suspended,
+                announce=self._announce_for(command))
             if result.returncode != 0:
                 return self._execution_failure(
                     ctx, stage=self._stage_for_command(command),
@@ -730,16 +866,142 @@ class DisksStep(Step):
                 failure = self._verify_mapper(ctx, command[3])
                 if failure is not None:
                     return failure
-            elif command[0] == "mount":
+        return None
+
+    def _run_phase2(self, ctx: StepContext, phase2: list[list[str]]) -> RunResult | None:
+        """Run phase 2 (mkdir/mounts), verifying mounts at the end."""
+        mountpoints = [cmd[2] for cmd in phase2 if cmd and cmd[0] == "mount" and len(cmd) >= 3]
+        mounts_done = 0
+        for command in phase2:
+            result = runner.run_command(
+                list(command), log_dir=ctx.log_dir, dry_run=False,
+                suspend=ctx.suspended,
+                announce=self._announce_for(command))
+            if result.returncode != 0:
+                return self._execution_failure(
+                    ctx, stage=self._stage_for_command(command),
+                    command=command, returncode=result.returncode,
+                    log_path=result.log_path,
+                    detail="The command failed; later stages were not run.")
+            if command[0] == "mount":
                 mounts_done += 1
                 if mounts_done == len(mountpoints):
                     failure = self._verify_mounts(ctx, mountpoints)
                     if failure is not None:
                         return failure
+        return None
+
+    def _intermediate_menu(self, ctx: StepContext, disk: Disk) -> str:
+        """Menu shown after phase 1: mount / back / shell / quit.
+
+        Returns ``"mount"``, ``"back"`` or ``"quit"``. Shell
+        escapes re-show the menu. Without a UI, proceed to mounting
+        (direct ``_execute_plan`` callers in tests).
+        """
+        if getattr(ctx, "ui", None) is None:
+            return "mount"
+        info = [
+            f"Phase 1 complete for /dev/{disk.name}: partitioning, "
+            "swap, encryption and filesystems are done.",
+            "Mount now runs phase 2 (mkdir/mount). Back to "
+            "partitioning returns to the layout editor without "
+            "recording executed.",
+        ]
+        while True:
+            outcome = ctx.ui.show_menu(
+                (), "Mount now?", ["Mount now", "Back to partitioning",
+                                   "Shell escape", "Quit"],
+                info_lines=info, selected=0)
+            if outcome.kind == "select" and outcome.index is not None:
+                if outcome.index == 0:
+                    return "mount"
+                if outcome.index == 1:
+                    return "back"
+                if outcome.index == 2:
+                    self._shell_escape(ctx)
+                    continue
+                return "quit"
+            if outcome.kind == "shell":
+                self._shell_escape(ctx)
+                continue
+            if outcome.kind == "back":
+                return "back"
+            return "quit"
+
+    def _execute_plan(self, ctx: StepContext, disk: Disk,
+                      layout: DiskLayout, plan: list[list[str]]) -> RunResult:
+        """Execute ``plan`` in two phases; rc 0 only after both succeed.
+
+        Pre-flight unmounts existing ``/mnt/gentoo`` mounts and
+        closes open ``root``/``home`` LUKS mappers. Phase 1 (wipe,
+        partitions, swap, encryption, filesystems) then runs, after
+        which ``partitioned: true`` is recorded and the intermediate
+        Mount now / Back to partitioning / Shell escape / Quit menu
+        is shown. Mounting (phase 2) runs only on "Mount now";
+        ``executed: true`` is recorded only after phase 2 (including
+        mount verification) succeeds. "Back to partitioning" returns
+        a result whose summary starts with
+        :data:`BACK_TO_PARTITIONING_SUMMARY` so the editor loops back
+        to the layout editor. Each command runs via
+        :func:`runner.run_command` with the TUI suspended, so
+        ``cryptsetup`` prompts appear on the real terminal and
+        passphrases are never stored. In ``--dry-run`` mode this
+        refuses to execute anything (rc 1, without calling the
+        runner). Any stale ``executed``/``partitioned`` claim is
+        dropped before the first plan command runs.
+        """
+        if ctx.dry_run:
+            return self._result(
+                ctx, returncode=1,
+                message="gentoo-install disks: [dry-run] plan for "
+                        f"/dev/{disk.name} ({len(plan)} commands) shown "
+                        "only, nothing executed.",
+                summary="[dry-run] _execute_plan refused to run in "
+                        f"dry-run mode: the plan for /dev/{disk.name} "
+                        f"({len(plan)} commands) was not executed and "
+                        "nothing was recorded as executed.")
+        self._clear_execution_claims(ctx)
+        failure = self._preflight(ctx)
+        if failure is not None:
+            return failure
+        phase1, phase2 = split_plan(plan)
+        failure = self._run_phase1(ctx, disk, phase1)
+        if failure is not None:
+            return failure
         self._record_state(ctx, {
             "manual": False, "disk": disk.name,
             "layout": layout_to_dict(disk, layout),
-            "plan": [list(cmd) for cmd in plan], "executed": True,
+            "plan": [list(cmd) for cmd in plan], "partitioned": True,
+        })
+        choice = self._intermediate_menu(ctx, disk)
+        if choice == "back":
+            return self._result(
+                ctx, returncode=1,
+                message="gentoo-install disks: phase 1 complete for "
+                        f"/dev/{disk.name}; returning to partitioning.",
+                summary=(BACK_TO_PARTITIONING_SUMMARY + " Phase 1 "
+                         f"completed for /dev/{disk.name} and "
+                         "partitioned: true was recorded, but phase 2 "
+                         "(mounts) did not run and executed was not "
+                         "recorded."))
+        if choice == "quit":
+            return self._result(
+                ctx, returncode=1,
+                message="gentoo-install disks: phase 1 complete for "
+                        f"/dev/{disk.name}; quit before mounting.",
+                summary="Quit after phase 1: partitioning, swap, "
+                        "encryption and filesystems are done and "
+                        "partitioned: true was recorded, but phase 2 "
+                        "(mounts) did not run and executed was not "
+                        "recorded.")
+        failure = self._run_phase2(ctx, phase2)
+        if failure is not None:
+            return failure
+        self._record_state(ctx, {
+            "manual": False, "disk": disk.name,
+            "layout": layout_to_dict(disk, layout),
+            "plan": [list(cmd) for cmd in plan], "partitioned": True,
+            "executed": True,
         })
         return self._result(
             ctx, returncode=0,
@@ -748,14 +1010,20 @@ class DisksStep(Step):
                     "and mounts verified).",
             summary=f"Plan executed successfully for /dev/{disk.name} "
                     f"({len(plan)} commands). Partitioning and mounts were "
-                    "verified; recorded executed: true in state.")
+                    "verified; recorded partitioned: true and "
+                    "executed: true in state.")
 
     def _shell_escape(self, ctx: StepContext) -> None:
         runner.run_shell(suspend=ctx.suspended, dry_run=ctx.dry_run)
 
     def _confirm(self, ctx: StepContext, prompt: str, *, detail: str = "") -> bool:
-        """Yes/No confirmation (default No); shell escapes re-ask."""
-        info = [prompt] + ([detail] if detail else [])
+        """Yes/No confirmation (default No); shell escapes re-ask.
+
+        ``detail`` may contain newlines; each line becomes its own
+        info line so multi-line summaries (e.g. the layout summary)
+        render correctly in both UI backends.
+        """
+        info = [prompt] + (detail.splitlines() if detail else [])
         while True:
             outcome = ctx.ui.show_menu(
                 (), "Confirmation", ["Yes", "No"], info_lines=info, selected=1)
@@ -784,6 +1052,31 @@ class DisksStep(Step):
                         "state; no plan was built or executed.")
         return None
 
+    def _nonempty_warning(self, ctx: StepContext, disk: Disk) -> bool:
+        """Warning screen for a disk that already has partitions.
+
+        Returns True to Continue to the layout editor, False for
+        Back (return to the drive screen). Shell escapes re-show
+        the warning.
+        """
+        info = [
+            "Warning! This disk already contains partitions.",
+            f"/dev/{disk.name} has {len(disk.partitions)} existing "
+            "partition(s). Finalizing the plan will wipe the disk, "
+            "repartition it and clear stale signatures with wipefs -a "
+            "on every partition device.",
+        ]
+        while True:
+            outcome = ctx.ui.show_menu(
+                (), "Warning", ["Continue", "Back"], info_lines=info,
+                selected=1)
+            if outcome.kind == "select" and outcome.index is not None:
+                return outcome.index == 0
+            if outcome.kind == "shell":
+                self._shell_escape(ctx)
+                continue
+            return False
+
     # -- drive selection -----------------------------------------------------
 
     def _drive_screen(self, ctx: StepContext, disks: list[Disk],
@@ -807,7 +1100,10 @@ class DisksStep(Step):
                 TITLE_ART, PLAIN_TITLE, items, info_lines=info)
             if outcome.kind == "select" and outcome.index is not None:
                 if outcome.index < len(disks):
-                    return self._layout_editor(ctx, disks[outcome.index],
+                    chosen = disks[outcome.index]
+                    if chosen.has_partitions and not self._nonempty_warning(ctx, chosen):
+                        continue  # Back: return to the drive screen
+                    return self._layout_editor(ctx, chosen,
                                                preview_notice=preview_notice)
                 if outcome.index == manual_index:
                     manual = self._manual_flow(ctx)
@@ -1003,37 +1299,47 @@ class DisksStep(Step):
                     if errors:
                         continue
                     plan = build_plan(disk, layout)
-                    with ctx.suspended():
-                        for line in format_plan(disk, layout, plan):
-                            sys.stdout.write(line + "\n")
-                        sys.stdout.flush()
+                    # No plan printing before confirmation: the layout
+                    # menu is already the plan, and anything printed
+                    # while suspended is overwritten by the TUI redraw.
+                    # Finalize is just Yes/No, with the layout summary
+                    # in the confirmation detail.
+                    summary_lines = layout_summary_lines(disk, layout, plan)
                     if ctx.dry_run:
-                        detail = (
-                            "[dry-run] The full plan was shown above. "
-                            "Finalize in dry-run mode prints the plan "
-                            "only -- nothing will be executed and the "
-                            "step will not be marked completed.")
+                        detail_lines = summary_lines + [
+                            "[dry-run] Finalize in dry-run mode executes "
+                            "nothing -- the layout summary above is all "
+                            "that is shown; the step will not be marked "
+                            "completed.",
+                        ]
                     else:
-                        detail = (
-                            "The full plan was shown above. Confirming "
-                            f"WIPES /dev/{disk.name} and executes every "
-                            "command on the real terminal. If encrypting, "
-                            "cryptsetup prompts for the passphrase there "
-                            "(never in the TUI, never stored). A failure "
-                            "stops immediately; retrying re-executes "
-                            "the full plan from the start.")
-                    if self._confirm(ctx, "Finalize this layout?", detail=detail):
+                        detail_lines = summary_lines + [
+                            f"Confirming WIPES /dev/{disk.name} and "
+                            "executes every command on the real terminal. "
+                            "If encrypting, cryptsetup prompts for the "
+                            "passphrase there (never in the TUI, never "
+                            "stored). A failure stops immediately; "
+                            "retrying re-executes the full plan from "
+                            "the start.",
+                        ]
+                    if self._confirm(ctx, "Finalize this layout?",
+                                     detail="\n".join(detail_lines)):
                         if ctx.dry_run:
                             return self._result(
                                 ctx, returncode=1,
                                 message="gentoo-install disks: [dry-run] "
-                                        "plan printed, nothing executed.\n"
-                                        + "\n".join(format_plan(disk, layout, plan)),
-                                summary="[dry-run] Finalize printed the plan "
-                                        f"for /dev/{disk.name} ({len(plan)} "
+                                        "layout summary shown, nothing executed.",
+                                summary="[dry-run] Finalize showed the "
+                                        "layout summary for "
+                                        f"/dev/{disk.name} ({len(plan)} "
                                         "commands) only. Nothing was executed "
                                         "and the step was not marked completed.")
-                        return self._execute_plan(ctx, disk, layout, plan)
+                        result = self._execute_plan(ctx, disk, layout, plan)
+                        if result.summary and result.summary.startswith(
+                                BACK_TO_PARTITIONING_SUMMARY):
+                            errors = []  # Back to partitioning: re-show editor
+                            continue
+                        return result
                     errors = []
                 elif outcome.index == 7:
                     manual = self._manual_flow(ctx)
@@ -1069,12 +1375,15 @@ class DisksStep(Step):
 
 
 __all__ = [
+    "BACK_TO_PARTITIONING_SUMMARY",
     "BOOT_SIZE_MIB",
     "Disk",
     "DiskLayout",
     "EFI_SIZE_MIB",
     "FILESYSTEMS",
     "LSBLK_CMD",
+    "LUKS_FORMAT_ANNOUNCE",
+    "LUKS_OPEN_ANNOUNCE",
     "MEMINFO_PATH",
     "MOUNT_POINT",
     "PartitionInfo",
@@ -1086,14 +1395,17 @@ __all__ = [
     "fixed_size_mib",
     "format_mib",
     "format_plan",
+    "layout_summary_lines",
     "layout_to_dict",
     "parse_lsblk_json",
     "parse_meminfo_kib",
+    "parse_mounted_under",
     "parse_parted_partition_count",
     "parse_size_mib",
     "parted_print_command",
     "partition_device",
     "root_size_mib",
+    "split_plan",
     "swap_default_gib",
     "validate_layout",
 ]

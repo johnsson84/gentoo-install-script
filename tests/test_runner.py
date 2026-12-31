@@ -13,15 +13,38 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gentoo_install import runner  # noqa: E402
 
 
+class _CharStream:
+    """Text-stream stand-in supporting read(1) like a real subprocess pipe.
+
+    Records every read size so tests can prove the runner streams
+    character-by-character instead of iterating lines.
+    """
+
+    def __init__(self, text):
+        self._text = text
+        self._pos = 0
+        self.read_sizes = []
+
+    def read(self, size=-1):
+        self.read_sizes.append(size)
+        if size is None or size < 0:
+            chunk = self._text[self._pos:]
+            self._pos = len(self._text)
+            return chunk
+        chunk = self._text[self._pos:self._pos + size]
+        self._pos += len(chunk)
+        return chunk
+
+
 class FakePopen:
-    """Stand-in for subprocess.Popen: yields canned lines, exits canned code."""
+    """Stand-in for subprocess.Popen: yields canned output, exits canned code."""
 
     instances = []
 
     def __init__(self, command, **kwargs):
         self.command = command
         self.kwargs = kwargs
-        self.stdout = iter(self.LINES)
+        self.stdout = _CharStream("".join(self.LINES))
         self.returncode = self.EXIT_CODE
         FakePopen.instances.append(self)
 
@@ -79,6 +102,69 @@ class TestRunCommand(unittest.TestCase):
             log_text = result.log_path.read_text(encoding="utf-8")
             self.assertIn("line one", log_text)
             self.assertIn("line two", log_text)
+
+    def test_streams_char_by_char_and_surfaces_prompt_without_newline(self):
+        class PromptPopen(FakePopen):
+            # A cryptsetup-style prompt with NO trailing newline, then
+            # a line: line-by-line iteration would hide the prompt.
+            LINES = ["Type 'YES' in capital letters to confirm: ", "done\n"]
+            EXIT_CODE = 0
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen", PromptPopen):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                result = runner.run_command(["cryptsetup", "luksFormat", "/dev/sda4"],
+                                            log_dir=tmp)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(
+                buf.getvalue(),
+                "Type 'YES' in capital letters to confirm: done\n")
+            stream = PromptPopen.instances[-1].stdout
+            # Every read requested exactly one character.
+            self.assertTrue(stream.read_sizes)
+            self.assertTrue(all(size == 1 for size in stream.read_sizes), stream.read_sizes)
+            log_text = result.log_path.read_text(encoding="utf-8")
+            self.assertIn("Type 'YES' in capital letters", log_text)
+
+    def test_announce_printed_before_command_output(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                result = runner.run_command(
+                    ["cryptsetup", "luksFormat", "/dev/sda4"], log_dir=tmp,
+                    announce="cryptsetup will ask you to type YES, then set a passphrase")
+            out = buf.getvalue()
+            self.assertIn("cryptsetup will ask you to type YES", out)
+            # Announcement appears before the command's own output.
+            self.assertLess(out.index("cryptsetup will ask"), out.index("line one"))
+            self.assertIn("cryptsetup will ask you to type YES",
+                          result.log_path.read_text(encoding="utf-8"))
+
+    def test_announce_printed_while_suspended(self):
+        events = []
+
+        @contextlib.contextmanager
+        def suspend():
+            events.append("enter")
+            yield
+            events.append("exit")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
+            with contextlib.redirect_stdout(io.StringIO()):
+                runner.run_command(["x"], log_dir=tmp, suspend=suspend,
+                                   announce="hello announce")
+        self.assertEqual(events, ["enter", "exit"])
+
+    def test_no_announce_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                runner.run_command(["some-tool"], log_dir=tmp)
+            self.assertEqual(buf.getvalue(), "line one\nline two\n")
 
     def test_success_exit_code(self):
         class OkPopen(FakePopen):

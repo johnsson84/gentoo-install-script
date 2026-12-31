@@ -14,8 +14,8 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4 fix round 2 (lead VM-test findings) —
-  coder starting. This is the round's last attempt (max 3).
+- **Current round:** Round 4 — **done** (4a, 4b and fix round 2,
+  2026-12-31, committed and pushed to `dev`).
 - **Next step:** lead tests 4b in a VM and reports back. Then
   "The stage file" (Round 5). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
@@ -536,7 +536,7 @@ implemented until the lead agrees.
 
 ### Round 4 fix round 2 — lead VM-test findings (2026-12-31)
 
-- Status: coder starting.
+- Status: **done** (2026-12-31) — re-review PASS, committed.
 - Lead report (VM, mostly working):
   1. Finalize shows only a confirmation, not the plan. Fix: drop the
      pre-confirmation plan printing; Finalize is just Yes/No, and the
@@ -585,6 +585,17 @@ implemented until the lead agrees.
      menu choices, pre-flight unmount/close order, dry-run still
      executes nothing.
 - Safety: still simulated only. The lead re-tests 4b in the VM.
+- Implementation notes: Finalize is confirmation-only with a layout
+  summary in the detail; non-empty disks get a Continue/Back warning
+  screen and the plan wipes each partition device; `run_command`
+  streams stdout char-by-char with an `announce` parameter used for
+  cryptsetup steps; execution is split into phase 1 (partition/
+  format/encrypt) → intermediate Mount now / Back menu → phase 2
+  (mounts), with pre-flight unmount + LUKS close. `partitioned`
+  recorded after phase 1, `executed` only after phase 2. 207 tests.
+- Review verdict: **PASS** (re-review, 2026-12-31).
+- Manager final check: **passed** (2026-12-31) — 207 tests OK; no
+  tracked docs edited by workers; nothing destructive executed.
 
 ---
 
