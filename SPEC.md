@@ -14,12 +14,10 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4a (disks plan/editor) — **done**
-  (2026-12-31, committed and pushed to `dev`).
-- **Next step:** Round 4b (execute the plan) — drafted separately when
-  the lead is ready; destructive, lead-VM-tested only. **Caution:**
-  4a Finalize marks the step completed even though nothing executed;
-  4b must not trust a leftover completion flag (see Round 4 notes).
+- **Current round:** Round 4b (execute the disks plan) — **finalised**,
+  coder starting. Destructive: lead-VM-tested only.
+- **Next step:** 4b coder → reviewer → manager final check, commit,
+  push `dev`. Lead tests 4b in a VM and reports back.
 - **Releases:** none.
 
 ## Releases
@@ -361,7 +359,8 @@ implemented until the lead agrees.
 
 ## Round 4 — Preparing the disks
 
-- Status: **4a done** (2026-12-31); **4b not started**.
+- Status: **4a done** (2026-12-31); **4b finalised** (2026-12-31) —
+  coder starting.
 - Handbook section(s): Handbook:AMD64/Installation/Disks
   ("Partitioning the disk with GPT for UEFI", "Creating file systems",
   "Mounting the root partition").
@@ -455,17 +454,43 @@ implemented until the lead agrees.
      builder incl. encrypt on/off, swap none, /home off/on), editor
      interactions, dry-run plan only — no destructive commands ever
      in tests.
-- Tasks 4b (only after 4a is reviewed and approved):
-  1. Execute the finalized plan via the runner (TUI suspended),
-     verifying each stage (`fdisk -l` after partitioning, etc.),
-     stopping on first failure with retry/back/shell options.
-     `swapon` before mounting; root mounted before the
-     `efi`/`boot`/`home` subfolders are created and mounted.
-  2. Encryption: passphrase prompted on the real terminal by
-     `cryptsetup luksFormat` (never typed into the TUI, never stored).
-  3. Tests remain simulation-only; real execution is lead-only, in a
-     VM first, then real hardware — and the lead reports back so the
-     manager can fix anything that does not work.
+- Tasks 4b:
+  1. Finalize now **executes** the finalized plan (replacing the 4a
+     preview-only return). Show the plan, confirm, then run each
+     command in order via `runner.run_command` (TUI suspended,
+     output streamed to the real terminal). Return rc 0 **only**
+     after every stage succeeds; on first failure stop immediately,
+     return a failure result naming the failed stage/command, and let
+     the existing result screen offer retry/back/shell. Retry means
+     going back to the step screen and Finalizing again (full
+     re-execution from the start, re-confirmed) — no partial-resume.
+  2. Record `state.data["disks"]` with `executed: true` (plus
+     disk/layout/plan) only on success. On entry, if state shows a
+     4a preview (`manual: false`, no `executed` flag), show a notice
+     that the preview did not execute anything and Finalize will now
+     execute. The lead resets state before VM testing 4b.
+  3. Stage verification (read-only, via `capture_command`): after
+     partitioning, verify the partition count matches the plan
+     (parse `parted -s <disk> print`); after mounting, verify
+     `mountpoint -q /mnt/gentoo` and the submounts. Other stages
+     rely on exit codes. `swapon` before mounting; root mounted
+     before the `efi`/`boot`/`home` subfolders are created/mounted.
+  4. Encryption: `modprobe dm_crypt` before `luksFormat` (only when
+     encrypting); passphrase prompted on the real terminal by
+     `cryptsetup luksFormat` (never typed into the TUI, never
+     stored). Verify each `/dev/mapper/<name>` exists after
+     `luksOpen`.
+  5. `--dry-run`: Finalize prints the plan and executes nothing,
+     returns rc 1 with a dry-run summary (not completed).
+  6. Manual path unchanged (shell escape → confirm → `manual: true`).
+  7. Tests: mocked `run_command`/`capture_command` — full sequence
+     in order, failure stops at the failed stage, executed flag set
+     only on success, dry-run executes nothing, verifications parse
+     fixture output. No real destructive command in any test.
+- Acceptance criteria (4b): on a VM, a confirmed Finalize executes
+  the exact plan shown, verifies partitioning and mounts, and only
+  then marks the step completed; a failure stops cleanly with a
+  useful summary. Tests stay simulation-only and pass.
 - Safety / critical commands: **4a: none** (read-only `lsblk`,
   `/proc/meminfo`). **4b: destructive** — `fdisk`, `mkfs.*`, `mkswap`,
   `cryptsetup`, `mount`, `swapon`. Workers must simulate 4b entirely
