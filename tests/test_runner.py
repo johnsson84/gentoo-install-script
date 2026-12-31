@@ -140,6 +140,14 @@ class TestRunCommand(unittest.TestCase):
             self.assertIn("-1", unique.stem)
 
 
+class TestRunResult(unittest.TestCase):
+    def test_summary_defaults_to_none(self):
+        result = runner.RunResult(command=["x"], returncode=0, log_path=None)
+        self.assertIsNone(result.summary)
+        # Existing positional construction is unaffected by the new field.
+        self.assertIsNone(runner.RunResult(["x"], 0, None).summary)
+
+
 class TestLogMessage(unittest.TestCase):
     def test_writes_marker_and_returns_success(self):
         with tempfile.TemporaryDirectory() as tmp:

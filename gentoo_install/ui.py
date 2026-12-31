@@ -146,6 +146,12 @@ def result_info_lines(result) -> list[str]:
     lines = []
     if result.dry_run:
         lines.append("(dry-run: no command was executed)")
+    # Optional step diagnostic/summary (RunResult.summary); steps that
+    # do not set it leave the result screen unchanged. getattr keeps
+    # duck-typed results without the field working as before.
+    summary = getattr(result, "summary", None)
+    if summary:
+        lines.extend(summary.splitlines())
     lines.append(f"Exit code: {result.returncode}")
     lines.append(f"Command: {' '.join(result.command)}")
     if result.log_path is not None:

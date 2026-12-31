@@ -15,9 +15,10 @@ A new manager session should be able to pick up from this file alone.
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
 - **Current round:** Round 3 (Configure the network — DHCP + ping
-  checks) — **finalised**, coder starting.
-- **Next step:** coder → reviewer → manager final check, commit, push
-  `dev`.
+  checks) — **done** (2026-12-31, committed and pushed to `dev`).
+- **Next step:** lead describes "Preparing the disks" (Round 4) — a
+  destructive step, so its design needs extra care. Manager drafts it
+  in `SPEC.md` for approval before any worker is created.
 - **Releases:** none.
 
 ## Releases
@@ -278,7 +279,7 @@ implemented until the lead agrees.
 
 ## Round 3 — Configure the network: DHCP check + ping check
 
-- Status: **finalised** (2026-12-31) — coder starting.
+- Status: **done** (2026-12-31)
 - Handbook section(s): Handbook:AMD64/Installation/Networking
   ("Automatic network configuration" / "Testing the network").
 - Lead decisions (2026-12-31):
@@ -334,9 +335,26 @@ implemented until the lead agrees.
   - With the cable unplugged / no lease, the step fails cleanly with a
     useful diagnostic, no crash, and retry/back/shell all work.
   - Full test suite passes; no test touches the real network.
-- Implementation notes: _(pending)_
-- Review verdict: _(pending)_
-- Manager final check: _(pending)_
+- Implementation notes: Real `NetworkStep` (only this step; other 8
+  stay placeholders). Checks in order: `ip -brief addr` → `ip route` →
+  `ping -c 3 -W 3 1.1.1.1` (gates) → `ping -c 3 -W 3 gentoo.org` (DNS
+  warning only). New `runner.capture_command()` (suspend, log, OSError→
+  127, dry-run-aware) for the `ip` checks; pings stream via
+  `runner.run_command`. Pure parsers handle both `-brief` and full
+  `ip addr` output. Success/failure/DNS-warning summaries surface on
+  the result screen via new optional `RunResult.summary` (default None).
+  Check-only: only `ip`/`ping` invoked; no `dhcpcd`/`nmcli`/`nmtui`, no
+  `/etc` edits. 119 tests (was 88).
+- Review verdict: **PASS** (re-review, 2026-12-31). First reviewer
+  returned PASS with 3 should-fixes (summary used first dict interface
+  not route interface; parser docstring overclaimed full `ip addr`
+  tolerance; diagnostics only in log, not result screen) — all fixed
+  in fix round 1 and independently probed. Minors left: dry-run test
+  asserts log not summary; fallback summary trailing "on <route dev>"
+  when route interface has no address (cosmetic).
+- Manager final check: **passed** (2026-12-31) — 119 tests OK; no
+  tracked docs edited by workers; no real `ip`/`ping` run during
+  development.
 
 ---
 

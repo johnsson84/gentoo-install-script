@@ -1,4 +1,7 @@
-"""Wizard steps, one module per handbook step (Round 2: placeholders).
+"""Wizard steps, one module per handbook step.
+
+Round 3: the network step is real (check-only); the other eight are
+still placeholders.
 
 The order is the handbook order, from "Configure the network" to
 "Finalizing". "About the installation" and "Choosing the media" are not
@@ -31,7 +34,7 @@ STEP_IDS: tuple[str, ...] = (
 
 
 def build_default_steps() -> list:
-    """The nine handbook steps, in order, as placeholder step objects."""
+    """The nine handbook steps, in order."""
     return [
         NetworkStep(),
         DisksStep(),

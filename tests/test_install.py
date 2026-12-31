@@ -43,10 +43,17 @@ class TestInstallMain(unittest.TestCase):
             self.assertIn("-------", text)
             self.assertIn("Step 1 of 9", text)
             self.assertIn("[dry-run]", text)
+            # Round 3: the network step is check-only; in dry-run it
+            # prints (never runs) ip -brief addr, ip route and both
+            # pings -- one log per command.
+            self.assertIn("[dry-run] would run: ip -brief addr", text)
+            self.assertIn("[dry-run] would run: ping -c 3 -W 3 1.1.1.1", text)
             logs = list((Path(tmp) / "logs").glob("*.log"))
-            self.assertEqual(len(logs), 1)
-            self.assertIn("Configure the network", logs[0].read_text())
-            self.assertIn("no commands executed", logs[0].read_text())
+            self.assertEqual(len(logs), 4)
+            all_logs = "\n".join(p.read_text() for p in logs)
+            self.assertIn("would run: ip -brief addr", all_logs)
+            self.assertIn("would run: ip route", all_logs)
+            self.assertIn("would run: ping -c 3 -W 3 gentoo.org", all_logs)
 
     def test_restart_shows_reset_and_resumes(self):
         """After progress, a restart offers Reset completely on the first screen."""

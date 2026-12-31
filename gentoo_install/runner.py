@@ -32,6 +32,22 @@ class RunResult:
     returncode: int
     log_path: Path | None
     dry_run: bool = False
+    # Optional human-readable diagnostic/summary shown on the result
+    # screen (e.g. what a check-only step verified or what went
+    # wrong). ``None`` for steps with nothing extra to report.
+    summary: str | None = None
+
+
+@dataclass(frozen=True)
+class CaptureResult:
+    """Like :class:`RunResult`, but also carries captured stdout/stderr."""
+
+    command: list[str]
+    returncode: int
+    stdout: str
+    stderr: str
+    log_path: Path | None
+    dry_run: bool = False
 
 
 def _sanitize(name: str) -> str:
@@ -125,6 +141,66 @@ def run_command(
     return RunResult(command=command, returncode=returncode, log_path=log_path, dry_run=False)
 
 
+def capture_command(
+    argv: list[str] | tuple[str, ...],
+    *,
+    log_dir: str | Path,
+    dry_run: bool = False,
+    suspend: SuspendFactory | None = None,
+) -> CaptureResult:
+    """Run ``argv`` capturing stdout/stderr, teeing output to a log file.
+
+    Unlike :func:`run_command` (which streams output to the real terminal
+    and returns only an exit code), this variant returns the captured text
+    so callers can parse it -- e.g. ``ip -brief addr`` / ``ip route`` in
+    the network step. Output is still written to a log file, and with
+    ``dry_run=True`` nothing is executed: the command is printed/logged
+    instead and an empty capture with exit code 0 is returned.
+    """
+    command = list(argv)
+    if not command:
+        raise ValueError("capture_command requires a non-empty argv")
+    log_path = log_path_for(log_dir, command)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with _suspend_context(suspend):
+        with log_path.open("w", encoding="utf-8", errors="replace") as log:
+            _write_header(log, command=command, dry_run=dry_run)
+            if dry_run:
+                line = f"[dry-run] would run: {_display(command)}\n"
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                log.write(line)
+                log.flush()
+                return CaptureResult(command=command, returncode=0, stdout="",
+                                     stderr="", log_path=log_path, dry_run=True)
+            try:
+                proc = subprocess.run(command, capture_output=True, text=True)
+            except OSError as exc:
+                # Missing / non-executable command: report as a failed run
+                # (127, shell convention) instead of crashing the wizard.
+                log.write(f"# failed to start command: {exc}\n")
+                log.flush()
+                return CaptureResult(command=command, returncode=127, stdout="",
+                                     stderr="", log_path=log_path, dry_run=False)
+            except KeyboardInterrupt:
+                log.write("\n# interrupted by user\n")
+                log.flush()
+                return CaptureResult(command=command, returncode=130, stdout="",
+                                     stderr="", log_path=log_path, dry_run=False)
+            if proc.stdout:
+                sys.stdout.write(proc.stdout)
+                sys.stdout.flush()
+                log.write(proc.stdout)
+            if proc.stderr:
+                sys.stdout.write(proc.stderr)
+                sys.stdout.flush()
+                log.write("# stderr:\n" + proc.stderr)
+            log.flush()
+            return CaptureResult(command=command, returncode=proc.returncode,
+                                 stdout=proc.stdout, stderr=proc.stderr,
+                                 log_path=log_path, dry_run=False)
+
+
 def log_message(
     message: str,
     *,
@@ -182,7 +258,9 @@ def run_shell(
 
 
 __all__ = [
+    "CaptureResult",
     "RunResult",
+    "capture_command",
     "log_message",
     "log_path_for",
     "run_command",

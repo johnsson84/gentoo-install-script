@@ -473,9 +473,13 @@ class TestDefaultSteps(unittest.TestCase):
                           "Installing tools", "Configuring the bootloader",
                           "Finalizing"])
 
-    def test_all_placeholder_steps_run_no_commands_and_write_marker(self):
+    def test_placeholder_steps_run_no_commands_and_write_marker(self):
+        # Round 3: the network step is real (check-only); the other
+        # eight remain placeholders.
+        placeholders = [s for s in build_default_steps() if s.id != "network"]
+        self.assertEqual(len(placeholders), 8)
         with tempfile.TemporaryDirectory() as tmp:
-            for step in build_default_steps():
+            for step in placeholders:
                 with self.subTest(step=step.id):
                     ctx = StepContext(dry_run=True, log_dir=Path(tmp),
                                       suspended=contextlib.nullcontext)

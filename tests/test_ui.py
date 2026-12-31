@@ -220,8 +220,44 @@ class TestPlainTextUI(unittest.TestCase):
         self.assertIn("Exit code: 7", u.output.getvalue())
         self.assertIn("/tmp/bad.log", u.output.getvalue())
 
+    def test_show_result_displays_summary_when_present(self):
+        result = RunResult(command=["ping", "1.1.1.1"], returncode=1,
+                           log_path=Path("/tmp/bad.log"),
+                           summary="FAIL: no IPv4 address on any "
+                                   "non-loopback interface.\n"
+                                   "Fix manually in the shell (check the "
+                                   "cable, run nmtui), then retry.")
+        u = FakePlainUI(["1"])
+        self.assertEqual(u.show_result(result), "retry")
+        self.assertIn("no IPv4 address", u.output.getvalue())
+        self.assertIn("run nmtui", u.output.getvalue())
+        self.assertIn("Exit code: 1", u.output.getvalue())
+
 
 class TestResultHelpers(unittest.TestCase):
+    def test_summary_defaults_to_none(self):
+        self.assertIsNone(RunResult(["x"], 0, None).summary)
+
+    def test_result_info_lines_includes_summary_when_present(self):
+        result = RunResult(["ping", "1.1.1.1"], 0, Path("/tmp/ok.log"),
+                           summary="Network OK: interface enp0s3, "
+                                   "IPv4 192.168.1.42\nDNS OK")
+        lines = ui.result_info_lines(result)
+        self.assertIn("Network OK: interface enp0s3, IPv4 192.168.1.42",
+                      lines)
+        self.assertIn("DNS OK", lines)
+        self.assertIn("Exit code: 0", lines)
+
+    def test_result_info_lines_unchanged_when_summary_absent(self):
+        for result in (RunResult(["x"], 0, None),
+                       RunResult(["x"], 1, Path("/tmp/bad.log"),
+                                 summary=None)):
+            with self.subTest(returncode=result.returncode):
+                self.assertEqual(ui.result_info_lines(result)[:2],
+                                 [f"Exit code: {result.returncode}", "Command: x"])
+        # Explicitly: no stray blank/summary line is injected.
+        self.assertNotIn("", ui.result_info_lines(RunResult(["x"], 0, None)))
+
     def test_items_map(self):
         items, actions = ui.result_items(RunResult(["x"], 0, None))
         self.assertEqual(actions[0], "continue")
