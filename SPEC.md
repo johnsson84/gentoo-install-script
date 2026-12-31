@@ -157,34 +157,73 @@ implemented until the lead agrees.
   - The wizard must let the user go back through steps and redo a step,
     not just continue from where it left off. (Lead tested Round 1 on
     the install image; the skeleton starts fine there.)
-  - Open design decisions for the lead (manager proposals in brackets):
-    1. Step overview / jump menu at the welcome screen, listing all steps
-       with completed/current markers, plus Continue/Start — or keep only
-       the one-step Back button? [Propose: overview menu.]
-    2. May the user jump ahead to a step whose predecessors are not
-       completed? [Propose: no — only completed steps and the current
-       (next) step are selectable; future steps are locked until the
-       previous ones are done.]
-    3. A "Start over / reset progress" option that clears saved state?
-       [Propose: yes, behind a confirmation; clears state only, never
-       touches the target system.]
-    4. Redoing an earlier step: keep later steps marked completed, or
-       invalidate (un-mark) them? [Propose for now: keep them — only one
-       demo step exists. Revisit when real handbook steps land.]
-- Goal: a user can, at any point, see all steps, jump back to any
-  completed/current step, redo it, and continue forward again — including
-  from the finish screen. Completed steps are visibly marked.
-- Tasks (to be finalised once the design decisions above are confirmed):
-  1. Step overview menu (welcome screen) with completed/current markers;
-     selecting a step jumps to it (subject to the lock rule).
-  2. Finish screen gains a "Back to steps" / review option.
-  3. Completed markers on step screens / info lines; Back keeps working
+  - Start screen (welcome/overview): the lead supplied the ASCII art
+    verbatim and the menu below. "About the installation" and "Choosing
+    the media" are **not** steps — they are already done by booting the
+    live image. The menu is exactly the 9 handbook steps in order, then
+    a `-------` separator, then the extra options (escape to terminal,
+    exit):
+
+    ```
+       ______           __                   ____           __        ____  _____           _       __
+      / ____/__  ____  / /_____  ____       /  _/___  _____/ /_____ _/ / / / ___/__________(_)___  / /_
+     / / __/ _ \/ __ \/ __/ __ \/ __ \      / // __ \/ ___/ __/ __ `/ / /  \__ \/ ___/ ___/ / __ \/ __/
+     /_/ /  __/ / / / /_/ /_/ / /_/ /    _/ // / / (__  ) /_/ /_/ / / /  ___/ / /__/ /  / / /_/ / /_
+    \____/\___/_/ /_/\__/\____/\____/    /___/_/ /_/____/\__/\__,_/_/_/  /____/\___/_/  /_/ .___/\__/
+                                                                                     /_/
+    ```
+
+    ```
+    Configure the network
+    Preparing the disks
+    The stage file
+    Installing base system
+    Configuring the kernel
+    Configuring the system
+    Installing tools
+    Configuring the bootloader
+    Finalizing
+    -------
+    Shell escape
+    Exit
+    ```
+
+    The art replaces the Round 1 title (same width-adaptive fallback to a
+    plain text line when the terminal is too narrow). The separator is
+    display-only: it is not a selectable menu item and navigation skips
+    it, like the settings separator in the lead's other project.
+  - Still open (manager proposals, to confirm before coding):
+    1. Locking: only completed steps and the current/next step are
+       selectable; future steps stay locked until predecessors are done.
+       [Propose: yes.]
+    2. "Start over / reset progress" option (state only, with
+       confirmation)? [Propose: yes.]
+    3. Redoing an earlier step keeps later steps marked completed?
+       [Propose: yes for now; revisit with real handbook steps.]
+- Goal: the start screen is the 9-step overview above; a user can jump
+  back to any completed/current step and redo it, and continue forward
+  again — including from the finish screen. Completed steps are visibly
+  marked. All 9 steps exist as placeholders running no real commands yet.
+- Tasks (to be finalised once the open decisions above are confirmed):
+  1. Replace the title art with the lead-supplied art verbatim; keep the
+     width-adaptive fallback (width derived from the art).
+  2. Welcome screen becomes the step overview: the 9 steps in order,
+     completed/current/locked markers, then a `-------` separator
+     (display-only), then Shell escape and Exit. Selecting a step jumps
+     to it (subject to the lock rule).
+  3. Create placeholder step modules for all 9 handbook steps (titles +
+     descriptions from the handbook chapter names; running one runs no
+     real commands, like the Round 1 demo step). Replace the single
+     demo step.
+  4. Finish screen gains a "Back to steps" / review option.
+  5. Completed markers on step screens / info lines; Back keeps working
      one step at a time as a shortcut.
-  4. Reset/start-over option with confirmation (if approved).
-  5. Tests: jump back and redo a completed step, lock rule, finish-screen
-     back, reset clears state — all simulated, no root, no real commands.
-- Safety / critical commands: **none**. Navigation only; the demo step
-  still runs no real commands.
+  6. Reset/start-over option with confirmation (if approved).
+  7. Tests: jump back and redo a completed step, lock rule, finish-screen
+     back, separator not selectable, reset clears state, art embedded
+     verbatim — all simulated, no root, no real commands.
+- Safety / critical commands: **none**. Navigation only; the 9 placeholder
+  steps run no real commands.
 - Acceptance criteria:
   - After completing a step, the user can return to it and run it again
     without restarting the installer.
