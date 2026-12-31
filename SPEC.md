@@ -14,9 +14,9 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`). No code yet.
-- **Current round:** none started — awaiting the lead's first step.
-- **Next step:** lead describes the first handbook step; manager drafts
-  Round 1 in `SPEC.md` for approval before any worker is created.
+- **Current round:** Round 1 (skeleton) — drafted, awaiting lead approval.
+- **Next step:** lead approves/edits Round 1; then manager delegates a
+  coder, then a reviewer, then commits to `dev`.
 - **Releases:** none.
 
 ## Releases
@@ -47,6 +47,77 @@ Each round gets a dated section, in chronological order:
 Implementation notes come *after* the decisions they implement. Open
 suggestions (not yet agreed) go under "Open suggestions" below and are never
 implemented until the lead agrees.
+
+---
+
+## Round 1 — Skeleton: framework, appearance, shell escape
+
+- Status: **proposed** (awaiting lead approval, 2026-12-31)
+- Handbook section(s): none yet — framework only, no handbook steps.
+- Lead decisions (2026-12-31):
+  - Target is the **minimal installation CD** (default handbook media).
+    Distribution: the lead puts the script on a USB stick, boots the
+    minimal image, copies the script over to the live image, and runs it
+    there. No installation step, no pip, no extra packages.
+  - Framework: **Python 3, standard library only** — `curses` for the TUI,
+    `subprocess` for handbook commands, JSON for state. `dialog`/`whiptail`
+    are not on the minimal image; Textual needs pip + network. Python and
+    the ncurses library are believed present via Portage/nano/vim
+    dependencies, but **must be verified on a real ISO by the lead**
+    (see acceptance criteria). A plain-text `read`-based fallback must
+    exist if `curses` is unavailable.
+  - Appearance: like the lead's `gentoo-update` tool — centered on screen,
+    ASCII-art title, `=`-bordered menu box with reverse-highlighted
+    selection, info/preview lines below the box. ASCII art wider than the
+    terminal falls back to a plain bold text line (width derived from the
+    art itself, not a magic number).
+  - Long commands run on the **real terminal** (TUI suspended), then
+    control returns to the TUI. On failure the TUI must show the exit code
+    and where the output went, and offer retry / back / open-terminal.
+  - From any menu the user can drop to a **real shell** (suspend TUI →
+    shell prompt → return) for manual fixing. TTY-switching (Alt+F2 etc.)
+    is the fallback, not the primary mechanism.
+- Goal: a runnable wizard skeleton with no handbook steps: welcome screen,
+  a step registry, forward/back navigation, state save/resume, command
+  runner with suspend/resume and `--dry-run`, shell escape, and tests.
+  A demo step (no real commands) proves the flow end to end.
+- Tasks:
+  1. Layout: `install.py` (thin entry), `gentoo_install/` package
+     (`ui.py`, `wizard.py`, `runner.py`, `state.py`, `steps/`), `tests/`.
+     Run from a copied directory; no install step required.
+  2. `ui.py`: curses screens (centered box, ASCII-art title, selection
+     highlight, preview/info lines) + plain-text fallback when `curses`
+     is unavailable. Width-adaptive title (art → text line when too narrow).
+  3. `wizard.py`: ordered step registry, forward/back, step indicator
+     ("Step N of M"), state save/resume (JSON; location decided by coder
+     and recorded in implementation notes — must survive a TUI restart on
+     the live image, e.g. under `/root` or alongside the script).
+  4. `runner.py`: run a command with the TUI suspended, capture exit code,
+     tee output to a log file, `--dry-run` prints instead of executing.
+     Result screen on return (success/failure + log path + retry/back/shell).
+  5. Shell escape: from any menu, suspend and drop to `$SHELL`; returning
+     resumes the wizard at the same step.
+  6. One demo step that runs no real commands (e.g. prints a marker via
+     `runner` in dry-run) so the whole flow is testable without root.
+  7. Tests: unit tests for state (save/load/corrupt), runner (dry-run,
+     exit codes, log writing), wizard navigation, and UI rendering where
+     feasible — all simulated, no root, no real system commands.
+- Safety / critical commands: **none**. Round 1 must run no `sudo`,
+  `emerge`, partitioning, mounting, or chroot commands — not even for
+  testing. All command execution in tests is simulated/mocked.
+- Acceptance criteria:
+  - `python3 install.py` starts the TUI on the lead's current Gentoo
+    system (dev check) and shows welcome → demo step → result → exit.
+  - `--dry-run` never executes a command; `--help` works.
+  - Killing/restarting mid-flow resumes at the last step from saved state.
+  - Shell escape drops to a prompt and returns to the same step.
+  - Full test suite passes; no test touches real system state.
+  - **Lead-only check (later, on real hardware/VirtualBox):** confirm
+    `python3` and `curses` exist on a fresh minimal install CD and the
+    TUI starts there. Manager must not claim this until the lead reports it.
+- Implementation notes: _(to be filled by coder via manager)_
+- Review verdict: _(pending)_
+- Manager final check: _(pending)_
 
 ---
 
