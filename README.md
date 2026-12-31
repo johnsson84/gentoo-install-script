@@ -16,26 +16,29 @@ image first and run from there** — do not run it directly from the USB stick
 would remove the running script).
 
 1. Boot the minimal installation CD (you are logged in as `root`).
-2. Find the script USB stick and mount it, e.g.:
+2. Find the script USB stick with `lsblk`, then create a folder for the
+   script and mount the stick separately (the target system will later be
+   installed under `/mnt/gentoo`, so keep the script in its own folder):
 
    ```sh
    lsblk
-   mount /dev/sdX1 /mnt
+   mkdir -p /mnt/installscript /mnt/usb
+   mount /dev/sdX1 /mnt/usb
    ```
 
    (Replace `/dev/sdX1` with the actual device from `lsblk` — check carefully
    that it is the USB stick, not the target disk.)
 
-3. Copy the script to `/root` on the live image:
+3. Copy the script to `/mnt/installscript` on the live image:
 
    ```sh
-   cp -r /mnt/gentoo-install-script /root/
+   cp -r /mnt/usb/gentoo-install-script /mnt/installscript/
    ```
 
 4. Run it:
 
    ```sh
-   cd /root/gentoo-install-script
+   cd /mnt/installscript/gentoo-install-script
    python3 install.py
    ```
 
