@@ -264,6 +264,11 @@ implemented until the lead agrees.
 - Manager final check: **passed** (2026-12-31) — 86 tests OK; dev
   artifacts (`.gentoo-install-state.json`, `logs/`) cleaned; no tracked
   docs edited by workers; no critical commands run.
+- Fix round 1 (2026-12-31, lead-reported): the ASCII art was distorted
+  because `_draw` centered each art line individually instead of drawing
+  it as one block. Fixed to a single computed left edge (leading spaces
+  preserved); plain-title fallback still centered. Re-review PASS;
+  88 tests OK.
 
 ---
 

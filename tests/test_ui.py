@@ -51,6 +51,55 @@ class TestTitleWidth(unittest.TestCase):
         self.assertEqual(ui.title_lines_for_width((), "Plain", 200), ["Plain"])
 
 
+class FakeStdscr:
+    """Minimal stdscr stand-in recording every addstr call."""
+
+    def __init__(self, rows, cols):
+        self._rows, self._cols = rows, cols
+        self.calls = []  # (y, x, text, attr)
+
+    def getmaxyx(self):
+        return (self._rows, self._cols)
+
+    def erase(self):
+        pass
+
+    def refresh(self):
+        pass
+
+    def addstr(self, y, x, text, attr=0):
+        self.calls.append((y, x, text, attr))
+
+
+@unittest.skipIf(ui.curses is None, "curses is not available")
+class TestCursesTitleDrawing(unittest.TestCase):
+    def _draw(self, rows, cols, art_lines=ui.TITLE_ART, plain_title=ui.PLAIN_TITLE):
+        fake = FakeStdscr(rows, cols)
+        obj = object.__new__(ui.CursesUI)  # bypass __init__ (no real terminal)
+        obj._stdscr = fake
+        obj._draw(art_lines, plain_title, ["One", "Two"], 0, [], ui.FOOTER_HINT, ())
+        return fake
+
+    def test_art_lines_drawn_as_one_block_at_single_left_edge(self):
+        # Regression test: per-line centering shifted shorter lines right
+        # and destroyed the slanted block. All art lines must share one x.
+        cols = 200
+        fake = self._draw(40, cols)
+        title_calls = fake.calls[: len(ui.TITLE_ART)]
+        self.assertEqual([c[2] for c in title_calls], list(ui.TITLE_ART))
+        expected_left = (cols - ui.art_width(ui.TITLE_ART)) // 2
+        self.assertEqual({c[1] for c in title_calls}, {expected_left})
+        self.assertEqual([c[0] for c in title_calls],
+                         list(range(title_calls[0][0], title_calls[0][0] + len(title_calls))))
+
+    def test_plain_title_fallback_is_centered_and_bold(self):
+        cols = 40  # too narrow for the art
+        fake = self._draw(24, cols)
+        self.assertEqual(fake.calls[0][2], ui.PLAIN_TITLE)
+        self.assertEqual(fake.calls[0][1], (cols - len(ui.PLAIN_TITLE)) // 2)
+        self.assertEqual(fake.calls[0][3], ui.curses.A_BOLD)
+
+
 class TestSelectionSkipping(unittest.TestCase):
     def test_selectable_indices_excludes_blocked(self):
         self.assertEqual(ui.selectable_indices(5, (1, 3)), [0, 2, 4])

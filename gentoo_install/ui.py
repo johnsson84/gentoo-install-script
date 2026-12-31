@@ -258,9 +258,17 @@ class CursesUI(BaseUI):
         )
         stdscr.erase()
         title_top = max(0, y - len(title) - 1)
-        for i, line in enumerate(title):
-            self._addstr(title_top + i, (cols - len(line)) // 2, line,
-                         curses.A_BOLD if not use_art else 0)
+        if use_art:
+            # Draw the art as one block with a single left edge so the
+            # slanted shape (and each line's own leading spaces) is
+            # preserved; centering each line individually would distort it.
+            left = (cols - art_width(title)) // 2
+            for i, line in enumerate(title):
+                self._addstr(title_top + i, left, line)
+        else:
+            for i, line in enumerate(title):
+                self._addstr(title_top + i, (cols - len(line)) // 2, line,
+                             curses.A_BOLD)
         box_top = y
         self._addstr(box_top, x, "=" * width)
         blocked = set(non_selectable)
