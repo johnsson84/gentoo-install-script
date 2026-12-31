@@ -14,8 +14,11 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4 — **done** (4a, 4b and fix round 2,
-  2026-12-31, committed and pushed to `dev`).
+- **Current round:** Round 4 — fix round 2 **pushed** (2026-12-31),
+  **awaiting the lead's live check**. Not done until the lead confirms.
+  (Workflow clarified 2026-12-31: a lead report is discussion, not a
+  go-ahead; a fix starts a new task within the same round, fresh
+  max-3 loop, only on explicit go-ahead.)
 - **Next step:** lead tests 4b in a VM and reports back. Then
   "The stage file" (Round 5). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed

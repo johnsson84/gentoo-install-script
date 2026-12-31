@@ -57,6 +57,22 @@ Work proceeds step by step through the Gentoo Handbook (AMD64),
 "About the installation" → "Finalizing" — never everything in one go. Each
 step the lead defines becomes a **Round** in `SPEC.md`.
 
+### Tasks, live checks, and the 3-attempt loop (clarified by the lead,
+2026-12-31)
+
+- A **task** is one coder → reviewer → manager-final-check → commit →
+  push-to-`dev` cycle. A round may contain several tasks (e.g. 4a, 4b).
+- A task is only **done** when the lead has done a live check after the
+  push and confirms it works. The max-3 loop (1 main + 2 fix rounds)
+  applies per task, and **resets** once the lead confirms a task in a
+  live check.
+- A lead report after a live check is **discussion, not a go-ahead**.
+  The manager must discuss the findings with the lead first — especially
+  when a finding needs a design decision — and only start a coder when
+  the lead explicitly says to. Starting such a fix starts a **new task
+  within the same round**, with a fresh max-3 loop; the round is only
+  finished when the lead says so after a live check.
+
 1. Manager writes the round into `SPEC.md` (goal, handbook section, decisions,
    tasks, safety notes, acceptance criteria) and confirms it with the lead.
 2. Manager creates a fresh **coder** session with a precise brief: role,
@@ -71,7 +87,11 @@ step the lead defines becomes a **Round** in `SPEC.md`.
    discuss, then the round is restarted or redefined — never a 4th blind retry.
 5. Manager does the final check against the spec, commits to `dev`, records
    the outcome in `SPEC.md`, pushes `dev` to `origin`, archives the worker
-   sessions, and reports to the lead what was done.
+   sessions, and reports to the lead what was done. The task is then
+   **awaiting the lead's live check** — not done until the lead confirms.
+   If the lead reports issues, the manager discusses them first and only
+   starts a new task (fresh max-3 loop, same round) on the lead's explicit
+   go-ahead.
 6. One worker at a time (the manager's model is heavy). Workers use the
    device's default model unless the lead says otherwise.
 
