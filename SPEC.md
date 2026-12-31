@@ -13,10 +13,11 @@ A new manager session should be able to pick up from this file alone.
 
 ## Current state
 
-- **Branch:** `dev` (created 2026-12-31 from `master`). No code yet.
-- **Current round:** Round 1 (skeleton) — drafted, awaiting lead approval.
-- **Next step:** lead approves/edits Round 1; then manager delegates a
-  coder, then a reviewer, then commits to `dev`.
+- **Branch:** `dev` (created 2026-12-31 from `master`).
+- **Current round:** Round 1 (skeleton) — **done** (2026-12-31, committed
+  to `dev`).
+- **Next step:** lead describes the next handbook step (Round 2). Manager
+  drafts it in `SPEC.md` for approval before any worker is created.
 - **Releases:** none.
 
 ## Releases
@@ -52,7 +53,7 @@ implemented until the lead agrees.
 
 ## Round 1 — Skeleton: framework, appearance, shell escape
 
-- Status: **proposed** (awaiting lead approval, 2026-12-31)
+- Status: **done** (2026-12-31)
 - Handbook section(s): none yet — framework only, no handbook steps.
 - Lead decisions (2026-12-31):
   - Target is the **minimal installation CD** (default handbook media).
@@ -120,9 +121,27 @@ implemented until the lead agrees.
   - **Lead-only check (later, on real hardware/VirtualBox):** confirm
     `python3` and `curses` exist on a fresh minimal install CD and the
     TUI starts there. Manager must not claim this until the lead reports it.
-- Implementation notes: _(to be filled by coder via manager)_
-- Review verdict: _(pending)_
-- Manager final check: _(pending)_
+- Implementation notes: Python stdlib only. `install.py` thin entry
+  (`--dry-run`, `--state`, `--log-dir`, `--plain`); `gentoo_install/` =
+  `ui.py` (curses + plain-text fallback, width-adaptive ASCII-art title),
+  `wizard.py` (step registry, forward/back, state save/resume), `runner.py`
+  (suspend/resume, log tee, exit-code capture, dry-run, shell escape via
+  `s`), `state.py` (atomic JSON save; default `/root/gentoo-install-state.json`
+  + `/root/gentoo-install-logs/` when `/root` writable, else alongside the
+  script; env/CLI overrides), `steps/demo.py` (no real commands).
+  48 tests initially, 60 after fix round 1 (menu index dispatch, runner
+  `OSError` → exit 127, narrow-terminal box geometry).
+- Review verdict: **PASS** (re-review, 2026-12-31). First reviewer returned
+  FAIL on menu index dispatch being ignored in `_welcome`/`_step_screen`/
+  `_finish`; fix round 1 addressed it plus runner `OSError` handling and
+  narrow-terminal overflow. Re-reviewer probed all three fixes
+  independently (22 checks) and re-ran the suite. Minor non-blockers
+  noted: out-of-range `select` in `show_result` (unreachable via real
+  backends), unknown menu `kind` falls through to run, log-dir `OSError`
+  not caught. Deferred: DemoStep visible marker in non-dry-run mode.
+  Lead-only ISO check (Python/curses on the minimal CD) still unclaimed.
+- Manager final check: **passed** (2026-12-31) — 60 tests OK, `--help`
+  works, no tracked docs edited by workers, no critical commands run.
 
 ---
 

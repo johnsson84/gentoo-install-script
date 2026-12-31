@@ -1,0 +1,145 @@
+import io
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from gentoo_install import ui  # noqa: E402
+from gentoo_install.runner import RunResult  # noqa: E402
+
+
+class TestTitleWidth(unittest.TestCase):
+    def test_art_width_is_longest_line(self):
+        self.assertEqual(ui.art_width(("ab", "abcd", "a")), 4)
+        self.assertEqual(ui.art_width(()), 0)
+
+    def test_art_used_when_it_fits(self):
+        art = ("xxxx", "yy")
+        self.assertEqual(ui.title_lines_for_width(art, "Plain", 6), ["xxxx", "yy"])
+        self.assertEqual(ui.title_lines_for_width(art, "Plain", 100), ["xxxx", "yy"])
+
+    def test_falls_back_one_column_short(self):
+        art = ("xxxx", "yy")  # needs 4 + 2 = 6 columns
+        self.assertEqual(ui.title_lines_for_width(art, "Plain", 5), ["Plain"])
+        self.assertEqual(ui.title_lines_for_width(art, "Plain", 4), ["Plain"])
+
+    def test_real_art_boundary_derived_from_art(self):
+        width = ui.art_width(ui.TITLE_ART)
+        self.assertGreater(width, 10)
+        self.assertEqual(len(ui.title_lines_for_width(ui.TITLE_ART, ui.PLAIN_TITLE, width + 2)),
+                         len(ui.TITLE_ART))
+        self.assertEqual(ui.title_lines_for_width(ui.TITLE_ART, ui.PLAIN_TITLE, width + 1),
+                         [ui.PLAIN_TITLE])
+
+    def test_empty_art_always_plain(self):
+        self.assertEqual(ui.title_lines_for_width((), "Plain", 200), ["Plain"])
+
+
+class TestBoxGeometry(unittest.TestCase):
+    def test_box_is_centered(self):
+        x, y, w, h = ui.compute_box_geometry(80, 24, item_count=3, title_height=1,
+                                              info_height=2, content_width=10)
+        self.assertEqual(w, 14)
+        self.assertEqual(h, 5)
+        self.assertEqual(x, (80 - 14) // 2)
+        self.assertGreater(y, 0)
+
+    def test_box_never_exceeds_terminal(self):
+        x, y, w, h = ui.compute_box_geometry(20, 8, item_count=5, title_height=1,
+                                             info_height=1, content_width=60)
+        self.assertLessEqual(x + w, 20)
+        self.assertGreaterEqual(x, 1)
+
+
+    def test_box_fits_narrow_terminals(self):
+        for cols in (5, 10):
+            with self.subTest(cols=cols):
+                x, y, w, h = ui.compute_box_geometry(
+                    cols, 24, item_count=3, title_height=1, info_height=2,
+                    content_width=60)  # content wider than the terminal
+                self.assertLessEqual(w, cols)
+                self.assertGreaterEqual(w, 1)
+                self.assertGreaterEqual(x, 0)
+                self.assertLessEqual(x + w, cols)
+                self.assertGreaterEqual(y, 1)
+                self.assertGreaterEqual(h, 2)
+
+    def test_box_tiny_widths_do_not_crash(self):
+        for cols in (0, 1, 2, 3):
+            with self.subTest(cols=cols):
+                x, y, w, h = ui.compute_box_geometry(
+                    cols, 8, item_count=2, title_height=1, info_height=1,
+                    content_width=20)
+                self.assertGreaterEqual(w, 1)
+                self.assertGreaterEqual(x, 0)
+                self.assertGreaterEqual(y, 1)
+                if cols >= 1:
+                    self.assertLessEqual(x + w, cols)
+
+
+class FakePlainUI(ui.PlainTextUI):
+    """Plain UI driven by a scripted list of inputs; captures output."""
+
+    def __init__(self, inputs, cols=80):
+        self._inputs = iter(inputs)
+        self.output = io.StringIO()
+        super().__init__(input_func=lambda _prompt: next(self._inputs),
+                         print_func=lambda *a: print(*a, file=self.output),
+                         size_func=lambda: (24, cols))
+
+
+class TestPlainTextUI(unittest.TestCase):
+    def test_number_selects_item(self):
+        u = FakePlainUI(["2"])
+        outcome = u.show_menu(ui.TITLE_ART, ui.PLAIN_TITLE, ["One", "Two", "Three"])
+        self.assertEqual(outcome, ui.MenuResult(kind="select", index=1))
+        self.assertIn("=", u.output.getvalue())
+        self.assertIn("2. Two", u.output.getvalue())
+
+    def test_shell_quit_back_keys(self):
+        for key, kind in [("s", "shell"), ("q", "quit"), ("b", "back")]:
+            with self.subTest(key=key):
+                outcome = FakePlainUI([key]).show_menu((), "T", ["Only"])
+                self.assertEqual(outcome.kind, kind)
+
+    def test_out_of_range_reprompts(self):
+        outcome = FakePlainUI(["9", "1"]).show_menu((), "T", ["Only"])
+        self.assertEqual(outcome, ui.MenuResult(kind="select", index=0))
+
+    def test_narrow_terminal_uses_plain_title(self):
+        u = FakePlainUI(["1"], cols=10)
+        u.show_menu(ui.TITLE_ART, ui.PLAIN_TITLE, ["Go"])
+        self.assertIn(ui.PLAIN_TITLE, u.output.getvalue())
+        self.assertNotIn(ui.TITLE_ART[0], u.output.getvalue())
+
+    def test_wide_terminal_shows_art(self):
+        u = FakePlainUI(["1"], cols=200)
+        u.show_menu(ui.TITLE_ART, ui.PLAIN_TITLE, ["Go"])
+        self.assertIn(ui.TITLE_ART[0], u.output.getvalue())
+
+    def test_show_result_success_and_failure(self):
+        success = RunResult(command=["echo", "hi"], returncode=0,
+                            log_path=Path("/tmp/ok.log"))
+        self.assertEqual(FakePlainUI(["1"]).show_result(success), "continue")
+        self.assertEqual(FakePlainUI(["2"]).show_result(success), "back")
+
+        failure = RunResult(command=["false"], returncode=7, log_path=Path("/tmp/bad.log"))
+        self.assertEqual(FakePlainUI(["1"]).show_result(failure), "retry")
+        u = FakePlainUI(["1"])
+        u.show_result(failure)
+        self.assertIn("Exit code: 7", u.output.getvalue())
+        self.assertIn("/tmp/bad.log", u.output.getvalue())
+
+
+class TestResultHelpers(unittest.TestCase):
+    def test_items_map(self):
+        items, actions = ui.result_items(RunResult(["x"], 0, None))
+        self.assertEqual(actions[0], "continue")
+        items, actions = ui.result_items(RunResult(["x"], 1, None))
+        self.assertEqual(actions[0], "retry")
+        self.assertEqual(items[0], "Retry")
+
+
+if __name__ == "__main__":
+    unittest.main()

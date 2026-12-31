@@ -1,0 +1,187 @@
+"""Command runner with TUI suspension, log teeing, and ``--dry-run``.
+
+Long commands run on the real terminal (the TUI is suspended by the caller
+via the ``suspend`` context manager), their combined stdout/stderr is teed
+to a timestamped log file, and the exit code is captured in a
+:class:`RunResult`. With ``dry_run=True`` nothing is executed; the command
+is printed instead and still recorded in the log, so the result screen can
+show a log path in both modes.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import shlex
+import subprocess
+import sys
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import TextIO
+
+SuspendFactory = Callable[[], AbstractContextManager[None]]
+
+
+@dataclass(frozen=True)
+class RunResult:
+    command: list[str]
+    returncode: int
+    log_path: Path | None
+    dry_run: bool = False
+
+
+def _sanitize(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-")
+    return cleaned or "command"
+
+
+def log_path_for(log_dir: str | Path, command: list[str], *, now: datetime | None = None) -> Path:
+    """Pick a unique timestamped log path for ``command`` under ``log_dir``."""
+    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    base = Path(log_dir) / f"{stamp}-{_sanitize(command[0] if command else 'command')}.log"
+    candidate, counter = base, 1
+    while candidate.exists():
+        candidate = base.with_name(f"{base.stem}-{counter}{base.suffix}")
+        counter += 1
+    return candidate
+
+
+def _display(command: list[str]) -> str:
+    return shlex.join(command)
+
+
+def _write_header(log: TextIO, *, command: list[str], dry_run: bool) -> None:
+    log.write(f"# gentoo-install log\n")
+    log.write(f"# started: {datetime.now().isoformat(timespec='seconds')}\n")
+    log.write(f"# command: {_display(command)}\n")
+    log.write(f"# dry-run: {str(dry_run).lower()}\n")
+    log.flush()
+
+
+def _suspend_context(suspend: SuspendFactory | None) -> AbstractContextManager[None]:
+    return suspend() if suspend is not None else contextlib.nullcontext()
+
+
+def run_command(
+    argv: list[str] | tuple[str, ...],
+    *,
+    log_dir: str | Path,
+    dry_run: bool = False,
+    suspend: SuspendFactory | None = None,
+) -> RunResult:
+    """Run ``argv``, teeing output to a log file and capturing the exit code."""
+    command = list(argv)
+    if not command:
+        raise ValueError("run_command requires a non-empty argv")
+    log_path = log_path_for(log_dir, command)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with _suspend_context(suspend):
+        with log_path.open("w", encoding="utf-8", errors="replace") as log:
+            _write_header(log, command=command, dry_run=dry_run)
+            if dry_run:
+                line = f"[dry-run] would run: {_display(command)}\n"
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                log.write(line)
+                log.flush()
+                return RunResult(command=command, returncode=0, log_path=log_path, dry_run=True)
+            try:
+                proc = subprocess.Popen(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+            except OSError as exc:
+                # Missing / non-executable command: report as a failed run
+                # (127, shell convention) instead of crashing the wizard,
+                # so the result screen can offer retry/back/shell/quit.
+                log.write(f"# failed to start command: {exc}\n")
+                log.flush()
+                return RunResult(command=command, returncode=127,
+                                 log_path=log_path, dry_run=False)
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                    log.write(line)
+                    log.flush()
+                returncode = proc.wait()
+            except KeyboardInterrupt:
+                proc.terminate()
+                try:
+                    returncode = proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    returncode = proc.wait()
+                log.write("\n# interrupted by user\n")
+                return RunResult(command=command, returncode=130, log_path=log_path, dry_run=False)
+    return RunResult(command=command, returncode=returncode, log_path=log_path, dry_run=False)
+
+
+def log_message(
+    message: str,
+    *,
+    log_dir: str | Path,
+    dry_run: bool = False,
+) -> RunResult:
+    """Record ``message`` in a fresh log file and return a success result.
+
+    Used by steps that intentionally execute no real command (the Round 1
+    demo step). In dry-run mode the message is also printed, prefixed with
+    ``[dry-run]``.
+    """
+    log_path = log_path_for(log_dir, ["demo"])
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w", encoding="utf-8", errors="replace") as log:
+        _write_header(log, command=["demo"], dry_run=dry_run)
+        log.write(message.rstrip("\n") + "\n")
+        log.flush()
+    if dry_run:
+        sys.stdout.write(f"[dry-run] {message.rstrip()}\n")
+        sys.stdout.flush()
+    return RunResult(command=["demo"], returncode=0, log_path=log_path, dry_run=dry_run)
+
+
+def run_shell(
+    *,
+    shell: str | None = None,
+    suspend: SuspendFactory | None = None,
+    dry_run: bool = False,
+) -> int:
+    """Drop to a real ``$SHELL`` prompt with the TUI suspended; return its exit code.
+
+    In dry-run mode no shell is spawned (``--dry-run`` never executes a
+    command); a notice is printed instead and 0 is returned.
+    """
+    chosen = shell or os.environ.get("SHELL") or "/bin/sh"
+    with _suspend_context(suspend):
+        if dry_run:
+            sys.stdout.write("[dry-run] shell escape skipped (no shell spawned)\n")
+            sys.stdout.flush()
+            return 0
+        try:
+            return subprocess.run([chosen]).returncode
+        except OSError as exc:
+            # Missing / non-executable shell (e.g. a bad $SHELL): report
+            # failure with the shell convention instead of crashing.
+            sys.stdout.write(f"Failed to start shell {chosen!r}: {exc}\n")
+            sys.stdout.flush()
+            return 127
+        except KeyboardInterrupt:
+            return 130
+
+
+__all__ = [
+    "RunResult",
+    "log_message",
+    "log_path_for",
+    "run_command",
+    "run_shell",
+]

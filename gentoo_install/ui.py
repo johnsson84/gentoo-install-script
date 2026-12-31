@@ -1,0 +1,372 @@
+"""Terminal UI: curses menu screens with a plain-text fallback.
+
+Appearance (per the lead's ``gentoo-update`` tool): title centered at the
+top, a ``=``-bordered menu box centered on screen with the selected entry
+reverse-highlighted, and preview/info lines below the box.
+
+The ASCII-art title is used only when it fits the terminal width; the
+required width is derived from the art itself (its longest line), never a
+magic number. Otherwise a plain bold text line is shown. If ``curses`` is
+unavailable, a ``read``-based plain-text UI with the same menu semantics
+is used instead.
+
+Menu semantics (both backends): arrow keys / ``j``/``k`` move, Enter
+selects, ``s`` drops to a shell, ``q`` quits, ``b``/Esc goes back. The
+plain-text backend uses numbers plus the same ``s``/``q``/``b`` keys.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import shutil
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+
+try:
+    import curses
+except ImportError:  # pragma: no cover - exercised via --plain / tests
+    curses = None  # type: ignore[assignment]
+
+TITLE_ART: tuple[str, ...] = (
+    "  ____        _   __  ___",
+    " / ___| ___  | | / / / _ \\",
+    "| |   / _ \\ | |/ / | | | |",
+    "| |__| (_) ||   <  | |_| |",
+    " \\____\\___/ |_|\\_\\  \\___/",
+)
+PLAIN_TITLE = "Gentoo Installer"
+FOOTER_HINT = "↑/↓ or j/k: select  •  Enter: confirm  •  s: shell  •  q: quit  •  b: back"
+PLAIN_FOOTER_HINT = "Enter a number, or s (shell), q (quit), b (back)"
+
+
+@dataclass(frozen=True)
+class MenuResult:
+    """Outcome of a menu interaction."""
+
+    kind: str  # "select" | "shell" | "quit" | "back"
+    index: int | None = None  # set when kind == "select"
+
+
+def art_width(art_lines: tuple[str, ...] | list[str]) -> int:
+    """Width the ASCII art needs: length of its longest line."""
+    return max((len(line) for line in art_lines), default=0)
+
+
+def title_lines_for_width(
+    art_lines: tuple[str, ...] | list[str],
+    plain_title: str,
+    cols: int,
+) -> list[str]:
+    """Return art lines if they fit in ``cols`` columns, else the plain title.
+
+    The art needs its own width plus one column of breathing room on each
+    side. An empty ``art_lines`` always yields the plain title.
+    """
+    if art_lines and cols >= art_width(art_lines) + 2:
+        return list(art_lines)
+    return [plain_title]
+
+
+def compute_box_geometry(
+    cols: int,
+    rows: int,
+    item_count: int,
+    title_height: int,
+    info_height: int,
+    content_width: int,
+) -> tuple[int, int, int, int]:
+    """Centered box geometry ``(x, y, width, height)`` for a menu box.
+
+    The box never exceeds the terminal width: on narrow terminals it
+    shrinks instead of forcing a minimum width that would overflow, and
+    very small widths (even 0/1 columns) yield a sane, crash-free tuple.
+    """
+    # Cap at cols (never wider than the terminal), leave a column of
+    # breathing room where there is room for it, but never go below 1.
+    width = max(1, min(max(cols, 1), max(cols - 2, 1), content_width + 4)) if cols > 0 else 1
+    height = item_count + 2  # top and bottom '=' borders
+    total = title_height + 1 + height + 1 + info_height
+    y = max(1, (rows - total) // 2) if rows > total else 1
+    # x=0 only when the box fills (nearly) the whole width; otherwise
+    # centre it, keeping x + width <= cols.
+    x = max(0, (cols - width) // 2) if cols > width else 0
+    return x, y, width, height
+
+
+# ---------------------------------------------------------------------------
+# Shared result-screen logic (backend independent)
+# ---------------------------------------------------------------------------
+
+def result_items(result) -> tuple[list[str], dict[str, int]]:
+    """Menu items for a run result and the action each index maps to."""
+    if result.returncode == 0:
+        items = ["Continue", "Back", "Shell escape", "Quit"]
+        actions = {0: "continue", 1: "back", 2: "shell", 3: "quit"}
+    else:
+        items = ["Retry", "Back", "Shell escape", "Quit"]
+        actions = {0: "retry", 1: "back", 2: "shell", 3: "quit"}
+    return items, actions
+
+
+def result_info_lines(result) -> list[str]:
+    lines = []
+    if result.dry_run:
+        lines.append("(dry-run: no command was executed)")
+    lines.append(f"Exit code: {result.returncode}")
+    lines.append(f"Command: {' '.join(result.command)}")
+    if result.log_path is not None:
+        lines.append(f"Log: {result.log_path}")
+    return lines
+
+
+class BaseUI:
+    """Common interface every UI backend implements."""
+
+    def show_menu(
+        self,
+        art_lines: tuple[str, ...] | list[str],
+        plain_title: str,
+        items: list[str],
+        *,
+        info_lines: tuple[str, ...] | list[str] = (),
+        selected: int = 0,
+        footer: str = FOOTER_HINT,
+    ) -> MenuResult:
+        raise NotImplementedError
+
+    def show_result(self, result) -> str:
+        """Show the post-run result screen; return an action string."""
+        items, actions = result_items(result)
+        outcome = self.show_menu(
+            (),
+            "Result",
+            items,
+            info_lines=result_info_lines(result),
+            selected=0,
+            footer=PLAIN_FOOTER_HINT if isinstance(self, PlainTextUI) else FOOTER_HINT,
+        )
+        if outcome.kind == "select":
+            return actions[outcome.index]  # type: ignore[index]
+        if outcome.kind == "shell":
+            return "shell"
+        return "back" if outcome.kind == "back" else "quit"
+
+    def suspended(self) -> AbstractContextManager[None]:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Curses backend
+# ---------------------------------------------------------------------------
+
+class CursesUI(BaseUI):
+    def __init__(self) -> None:
+        if curses is None:
+            raise RuntimeError("curses is not available")
+        self._stdscr = curses.initscr()
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        self._stdscr.keypad(True)
+        curses.noecho()
+        curses.cbreak()
+
+    def close(self) -> None:
+        try:
+            curses.endwin()
+        except Exception:
+            pass
+
+    @contextlib.contextmanager
+    def suspended(self) -> AbstractContextManager[None]:
+        """Suspend the TUI (restore the real terminal) for the block, then resume."""
+        curses.endwin()
+        try:
+            yield
+        finally:
+            try:
+                self._stdscr.refresh()
+            except curses.error:
+                pass
+
+    # -- drawing -----------------------------------------------------------
+
+    def _addstr(self, y: int, x: int, text: str, attr: int = 0) -> None:
+        try:
+            max_y, max_x = self._stdscr.getmaxyx()
+            if 0 <= y < max_y and 0 <= x < max_x:
+                self._stdscr.addstr(y, x, text[: max(0, max_x - x)], attr)
+        except curses.error:
+            pass
+
+    def _draw(
+        self,
+        art_lines,
+        plain_title,
+        items,
+        selected,
+        info_lines,
+        footer,
+    ) -> None:
+        stdscr = self._stdscr
+        rows, cols = stdscr.getmaxyx()
+        title = title_lines_for_width(art_lines, plain_title, cols)
+        use_art = bool(art_lines) and len(title) > 1
+        x, y, width, height = compute_box_geometry(
+            cols, rows, len(items), len(title), len(info_lines) + 1,
+            max((len(i) for i in items), default=0),
+        )
+        stdscr.erase()
+        title_top = max(0, y - len(title) - 1)
+        for i, line in enumerate(title):
+            self._addstr(title_top + i, (cols - len(line)) // 2, line,
+                         curses.A_BOLD if not use_art else 0)
+        box_top = y
+        self._addstr(box_top, x, "=" * width)
+        for i, item in enumerate(items):
+            attr = curses.A_REVERSE | curses.A_BOLD if i == selected else 0
+            inner = f"  {item}  "
+            inner_width = max(0, width - 2)
+            inner = inner[:inner_width].ljust(inner_width)
+            self._addstr(box_top + 1 + i, x, f"|{inner}|", attr)
+        self._addstr(box_top + 1 + len(items), x, "=" * width)
+        info_top = box_top + 1 + len(items) + 2
+        for i, line in enumerate(info_lines):
+            self._addstr(info_top + i, (cols - len(line)) // 2, line)
+        if footer:
+            self._addstr(info_top + len(info_lines) + 1, (cols - len(footer)) // 2, footer)
+        stdscr.refresh()
+
+    def show_menu(self, art_lines, plain_title, items, *, info_lines=(),
+                  selected=0, footer=FOOTER_HINT) -> MenuResult:
+        if not items:
+            return MenuResult(kind="back")
+        selected = max(0, min(selected, len(items) - 1))
+        while True:
+            try:
+                self._draw(art_lines, plain_title, items, selected, list(info_lines), footer)
+            except curses.error:
+                self._stdscr.erase()
+                self._addstr(0, 0, "Terminal too small.")
+                self._stdscr.refresh()
+                self._stdscr.getch()
+                continue
+            try:
+                key = self._stdscr.getch()
+            except KeyboardInterrupt:
+                return MenuResult(kind="quit")
+            if key in (curses.KEY_UP, ord("k")):
+                selected = (selected - 1) % len(items)
+            elif key in (curses.KEY_DOWN, ord("j")):
+                selected = (selected + 1) % len(items)
+            elif key in (curses.KEY_ENTER, ord("\n"), ord("\r")):
+                return MenuResult(kind="select", index=selected)
+            elif key in (ord("q"), ord("Q")):
+                return MenuResult(kind="quit")
+            elif key in (ord("s"), ord("S")):
+                return MenuResult(kind="shell")
+            elif key in (ord("b"), ord("B"), 27):
+                return MenuResult(kind="back")
+            elif key == curses.KEY_RESIZE:
+                self._stdscr.erase()
+            # Other keys are ignored.
+
+
+# ---------------------------------------------------------------------------
+# Plain-text fallback backend
+# ---------------------------------------------------------------------------
+
+class PlainTextUI(BaseUI):
+    """Numbered menus read via ``input()``; used when curses is unavailable."""
+
+    def __init__(
+        self,
+        input_func: Callable[[str], str] | None = None,
+        print_func: Callable[..., None] | None = None,
+        size_func: Callable[[], tuple[int, int]] | None = None,
+    ) -> None:
+        # Resolve defaults at construction time (not as default arguments,
+        # which would bind the original builtins at import time).
+        self._input = input_func if input_func is not None else input
+        self._print = print_func if print_func is not None else print
+        self._size_func = size_func if size_func is not None else shutil.get_terminal_size
+
+    @contextlib.contextmanager
+    def suspended(self) -> AbstractContextManager[None]:
+        # Already on the real terminal; nothing to suspend.
+        yield
+
+    def show_menu(self, art_lines, plain_title, items, *, info_lines=(),
+                  selected=0, footer=PLAIN_FOOTER_HINT) -> MenuResult:
+        if not items:
+            return MenuResult(kind="back")
+        _, cols = self._size_func()
+        title = title_lines_for_width(art_lines, plain_title, cols)
+        width = max(len(i) + 6 for i in items) + 2
+        while True:
+            for line in title:
+                self._print(line)
+            self._print()
+            self._print("=" * width)
+            for i, item in enumerate(items):
+                marker = ">" if i == selected else " "
+                self._print(f"| {marker} {i + 1}. {item} {'<' if i == selected else ' '} |")
+            self._print("=" * width)
+            for line in info_lines:
+                self._print(line)
+            if footer:
+                self._print(footer)
+            try:
+                raw = self._input(f"Select [1-{len(items)}] (s=shell, q=quit, b=back): ").strip().lower()
+            except EOFError:
+                return MenuResult(kind="quit")
+            if raw in ("s", "shell"):
+                return MenuResult(kind="shell")
+            if raw in ("q", "quit"):
+                return MenuResult(kind="quit")
+            if raw in ("b", "back", ""):
+                # Empty input re-selects the highlighted entry.
+                if raw == "":
+                    return MenuResult(kind="select", index=selected)
+                return MenuResult(kind="back")
+            try:
+                number = int(raw)
+            except ValueError:
+                self._print("Please enter a number, s, q, or b.")
+                continue
+            if 1 <= number <= len(items):
+                return MenuResult(kind="select", index=number - 1)
+            self._print(f"Out of range: choose 1-{len(items)}.")
+
+
+def build_ui(*, force_plain: bool = False) -> BaseUI:
+    """Create the best available UI, falling back to plain text on any failure."""
+    if not force_plain and curses is not None:
+        try:
+            return CursesUI()
+        except Exception:
+            pass
+    return PlainTextUI()
+
+
+__all__ = [
+    "BaseUI",
+    "CursesUI",
+    "FOOTER_HINT",
+    "MenuResult",
+    "PLAIN_FOOTER_HINT",
+    "PLAIN_TITLE",
+    "PlainTextUI",
+    "TITLE_ART",
+    "art_width",
+    "build_ui",
+    "compute_box_geometry",
+    "result_info_lines",
+    "result_items",
+    "title_lines_for_width",
+]
