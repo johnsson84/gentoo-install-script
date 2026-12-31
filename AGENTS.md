@@ -46,6 +46,9 @@ current system.
   files in the working tree and report back. (Manager's view: a single
   committer keeps history reviewable and makes the reviewer's verdict binding;
   a coder-created commit could not be cleanly undone after a failed review.)
+- After each finished round, the manager pushes `dev` to `origin` so the
+  lead can clone/pull it. Pushing `master` still requires an explicit
+  release declaration from the lead.
 - Commit messages and names are the manager's choice, fitted to the round.
 
 ## 4. Round workflow
@@ -67,8 +70,8 @@ step the lead defines becomes a **Round** in `SPEC.md`.
    (1 main + 2 fix rounds). A major issue stops the loop: manager and lead
    discuss, then the round is restarted or redefined — never a 4th blind retry.
 5. Manager does the final check against the spec, commits to `dev`, records
-   the outcome in `SPEC.md`, archives the worker sessions, and reports to the
-   lead what was done.
+   the outcome in `SPEC.md`, pushes `dev` to `origin`, archives the worker
+   sessions, and reports to the lead what was done.
 6. One worker at a time (the manager's model is heavy). Workers use the
    device's default model unless the lead says otherwise.
 
