@@ -14,8 +14,8 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4 (Preparing the disks) — **done**
-  (4a + 4b, 2026-12-31, committed and pushed to `dev`).
+- **Current round:** Round 4 fix round 2 (lead VM-test findings) —
+  coder starting. This is the round's last attempt (max 3).
 - **Next step:** lead tests 4b in a VM and reports back. Then
   "The stage file" (Round 5). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
@@ -533,6 +533,58 @@ implemented until the lead agrees.
 - Manager final check (4b): **passed** (2026-12-31) — 191 tests OK;
   no tracked docs edited by workers; nothing destructive executed
   during development.
+
+### Round 4 fix round 2 — lead VM-test findings (2026-12-31)
+
+- Status: coder starting.
+- Lead report (VM, mostly working):
+  1. Finalize shows only a confirmation, not the plan. Fix: drop the
+     pre-confirmation plan printing; Finalize is just Yes/No, and the
+     confirmation detail shows a layout summary (disk, /efi, /boot,
+     swap, /home, /, Encrypt?, command count) — the layout menu is
+     already the plan.
+  2. Re-running on a partitioned disk warns about stale signatures.
+     Fix: selecting a non-empty disk shows a dedicated warning screen
+     — "Warning! This disk already contains partitions." — with
+     Continue / Back options. The plan also wipes each partition
+     device (`wipefs -a <partition>`) after partitioning, before any
+     `mkswap`/`mkfs`/`cryptsetup`.
+  3. Encryption prompts are invisible/unclear: `runner.run_command`
+     reads stdout line-by-line, so prompts without a trailing newline
+     (cryptsetup's "Type 'yes' in capital letters") never appear.
+     Fix: stream stdout character-by-character so prompts appear
+     immediately, and announce cryptsetup steps on the real terminal
+     ("cryptsetup will ask you to type YES, then set a passphrase" /
+     "enter the passphrase you just set") before `luksFormat` /
+     `luksOpen` run.
+  4. Re-running after a successful run fails with "disk is busy"
+     (previous mounts still active). Fix: split execution into
+     phase 1 (wipe, partition, swap, encrypt, format) and phase 2
+     (mounts). After phase 1 succeeds, show an intermediate result
+     menu: "Mount now" / "Back to partitioning" / Shell escape /
+     Quit. Before phase 1, unmount any existing mounts under
+     `/mnt/gentoo` for this disk (reverse order, stop on failure)
+     and close open LUKS mappers (`root`/`home`) if present.
+     `partitioned: true` is recorded after phase 1; `executed: true`
+     only after phase 2 succeeds.
+- Tasks:
+  1. Remove the suspended plan printing before confirmation; enrich
+     the confirmation detail with the layout summary.
+  2. Non-empty-disk warning screen (Continue / Back) on selection;
+     `wipefs -a` per partition device in the plan.
+  3. `runner.run_command` streams stdout char-by-char; add an
+     `announce` parameter printed (while suspended) before the
+     command runs; use it for cryptsetup steps with clear prompts.
+  4. Split `_execute_plan` into phase 1 / phase 2 with the
+     intermediate mount menu; pre-flight unmount + LUKS close;
+     `partitioned`/`executed` state flags as above.
+  5. Tests (mocked runner/capture only): no plan printing before
+     confirmation, warning screen Continue/Back, per-partition
+     wipefs in plan order, char-by-char streaming (prompt without
+     newline surfaces), announcements, phase split + intermediate
+     menu choices, pre-flight unmount/close order, dry-run still
+     executes nothing.
+- Safety: still simulated only. The lead re-tests 4b in the VM.
 
 ---
 
