@@ -14,11 +14,11 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 3 (Configure the network — DHCP + ping
-  checks) — **done** (2026-12-31, committed and pushed to `dev`).
-- **Next step:** lead describes "Preparing the disks" (Round 4) — a
-  destructive step, so its design needs extra care. Manager drafts it
-  in `SPEC.md` for approval before any worker is created.
+- **Current round:** Round 4 (Preparing the disks) — drafted in two
+  parts (4a plan/editor, no destructive execution; 4b execute),
+  awaiting lead approval.
+- **Next step:** lead confirms the open decisions in Round 4; then
+  manager delegates a coder for 4a first.
 - **Releases:** none.
 
 ## Releases
@@ -355,6 +355,109 @@ implemented until the lead agrees.
 - Manager final check: **passed** (2026-12-31) — 119 tests OK; no
   tracked docs edited by workers; no real `ip`/`ping` run during
   development.
+
+---
+
+## Round 4 — Preparing the disks
+
+- Status: **proposed** (awaiting lead approval, 2026-12-31)
+- Handbook section(s): Handbook:AMD64/Installation/Disks
+  ("Partitioning the disk with GPT for UEFI", "Creating file systems",
+  "Mounting the root partition").
+- Lead decisions (2026-12-31):
+  - Two approaches: a **default path** with user-editable values, and a
+    **manual approach** (escape to shell, do it by hand, then mark the
+    step finished). Multi-disk / volgroup layouts belong to manual.
+  - Default path is **EFI only** (GPT). Layout, in order:
+
+    | Partition | Default | Notes |
+    |---|---|---|
+    | `/efi` | FAT32, 2 GiB | EFI System Partition |
+    | `/boot` | ext4 `-T small`, 2 GiB | separate, unencrypted |
+    | swap | half of RAM, or none | user chooses |
+    | `/home` | optional, user size, xfs or btrfs | default off — the
+      lead's current system has no separate `/home` |
+    | `/` | rest of disk, xfs or btrfs | default xfs (as on the lead's
+      current system) |
+
+    - **Encrypt?** If chosen, both `/home` (if present) and `/` are
+      LUKS-encrypted as `/dev/mapper/home` and `/dev/mapper/root`;
+      `/efi` and `/boot` stay unencrypted.
+  - The user is shown a list of drives with specs (name, size, model,
+    serial) and selects one. The layout is shown as an editable,
+    scrollable menu; when satisfied the user picks **Finalize** with a
+    confirmation showing the full plan.
+  - **Shell-escape prompt (applies to every shell escape in the
+    installer):** before dropping to a shell, print a clear banner
+    telling the user to type `exit` to return to the installer, so it
+    never looks like a crash.
+  - Open decisions (manager proposals in brackets):
+    1. Split into **4a** (drive list + layout editor + plan, no
+       destructive execution) and **4b** (partition/format/encrypt/
+       mount, destructive, lead-tested in a VM first)? [Propose: yes.]
+    2. Default path also **mounts** `/`, `/efi`, `/boot`, `/home` under
+       `/mnt/gentoo` and activates swap (`swapon`)? [Propose: yes —
+       the handbook's Disks section ends with mounting.]
+    3. Encryption passphrase: prompted on the real terminal (suspended
+       TUI) via `cryptsetup`, never stored; same passphrase for both
+       volumes or separate? [Propose: same passphrase for both — one
+       prompt, simpler; record encryption in state for the later
+       kernel/initramfs and fstab rounds.]
+    4. Swap default of half RAM uncapped (31 GiB on the lead's 62 GiB
+       machine) or capped? [Propose: uncapped but clearly shown and
+       editable, with "none" one key away.]
+    5. `mkfs.xfs` plain, or handbook's `-c options=/usr/share/xfsprogs/
+       mkfs/lts_*.conf` form? [Propose: plain `mkfs.xfs` / `mkfs.btrfs`
+       — no version-specific path to break.]
+    6. Manual completion records `manual: true` in state and later
+       steps must tolerate not knowing the layout? [Propose: yes for
+       now; revisit when stage-file/fstab rounds arrive.]
+- Goal (4a): drive selection, editable layout menu, plan generation
+  and dry-run preview — with zero destructive execution. (4b: execute
+  the approved plan exactly as previewed.)
+- Tasks 4a:
+  1. Drive list: parse `lsblk -J` (whole disks only: name, size,
+     model, serial, existing partitions) with pure, fixture-tested
+     parsers. Warn when the chosen disk has existing partitions.
+  2. Layout editor UI (both curses and plain-text backends): rows for
+     `/efi`, `/boot`, swap, `/home`, `/`, Encrypt?, Finalize, plus
+     Shell escape / Exit; arrow keys scroll, Enter edits a value
+     (cycle for filesystem/toggle, number entry for sizes), `/` size
+     is computed as the remainder. Validation: sizes fit the disk,
+     `/home` needs a size when enabled.
+  3. RAM detection for the swap default (parse `/proc/meminfo`
+     `MemTotal`, fixture-tested).
+  4. Plan builder: pure function from (disk, layout) → ordered list of
+     commands (GPT wipe + partitions with types, `mkfs.*`, optional
+     `cryptsetup` open + `mkfs` on `/dev/mapper/*`, mounts, `swapon`).
+     Finalize shows the full plan and requires confirmation.
+  5. Shell-escape banner: `runner.run_shell` prints the "type `exit`
+     to return to the installer" banner before spawning the shell.
+  6. Manual path: step screen offers "Do it manually" → shell escape;
+     on return, ask "Mark this step as finished?" (confirmation).
+  7. Tests: parsers (lsblk JSON, meminfo, layout validation, plan
+     builder incl. encrypt on/off, swap none, /home off/on), editor
+     interactions, dry-run plan only — no destructive commands ever
+     in tests.
+- Tasks 4b (only after 4a is reviewed and approved):
+  1. Execute the finalized plan via the runner (TUI suspended),
+     verifying each stage (`fdisk -l` after partitioning, etc.),
+     stopping on first failure with retry/back/shell options.
+  2. Encryption: passphrase prompted on the real terminal by
+     `cryptsetup luksFormat` (never typed into the TUI, never stored).
+  3. Tests remain simulation-only; real execution is lead-only, in a
+     VM first, then real hardware.
+- Safety / critical commands: **4a: none** (read-only `lsblk`,
+  `/proc/meminfo`). **4b: destructive** — `fdisk`, `mkfs.*`, `mkswap`,
+  `cryptsetup`, `mount`, `swapon`. Workers must simulate 4b entirely
+  (mocked runner, fixture outputs); the manager must not run 4b
+  commands against any real disk, and the lead tests 4b in a VM first.
+- Acceptance criteria (4a): the layout menu is editable and validated;
+  the plan preview matches the approved layout exactly; `--dry-run`
+  never executes anything; shell escape shows the exit banner.
+- Implementation notes: _(pending)_
+- Review verdict: _(pending)_
+- Manager final check: _(pending)_
 
 ---
 
