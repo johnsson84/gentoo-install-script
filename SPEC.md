@@ -15,9 +15,8 @@ A new manager session should be able to pick up from this file alone.
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
 - **Current round:** Round 3 (Configure the network — DHCP + ping
-  checks) — drafted, awaiting lead approval.
-- **Next step:** lead confirms the open decisions in Round 3; then
-  manager delegates a coder, then a reviewer, then commits and pushes
+  checks) — **finalised**, coder starting.
+- **Next step:** coder → reviewer → manager final check, commit, push
   `dev`.
 - **Releases:** none.
 
@@ -279,7 +278,7 @@ implemented until the lead agrees.
 
 ## Round 3 — Configure the network: DHCP check + ping check
 
-- Status: **proposed** (awaiting lead approval, 2026-12-31)
+- Status: **finalised** (2026-12-31) — coder starting.
 - Handbook section(s): Handbook:AMD64/Installation/Networking
   ("Automatic network configuration" / "Testing the network").
 - Lead decisions (2026-12-31):
@@ -287,33 +286,33 @@ implemented until the lead agrees.
     check that the network has started up correctly and works. No final
     network configuration here — that comes later (probably under
     "Installing tools").
-  - Open decisions (manager proposals in brackets):
-    1. DNS check: add `ping -c 3 gentoo.org` after the IP ping, and is
-       a DNS failure a step failure or only a warning? [Propose: check
-       it, but only the IP ping gates the step; DNS failure is reported
-       as a warning in the result/log, not a block.]
-    2. "DHCP check": prove DHCP specifically (e.g. via `nmcli` /
-       `dhcpcd` status), or accept IPv4 address + default route as
-       evidence that auto-configuration worked? [Propose: the latter —
-       the live media uses NetworkManager by default; the step reports
-       the interface, IP and gateway found.]
-    3. If no address/route is found, may the script try to fix it
-       (start `dhcpcd`, restart NetworkManager), or stay check-only and
-       send the user to the shell (e.g. `nmtui`) to fix it manually,
-       then retry? [Propose: check-only + shell escape + retry.]
+  - DNS check (lead, 2026-12-31): yes, add `ping -c 3 gentoo.org`
+    after the IP ping, but only the IP ping gates the step; a DNS
+    failure is reported as a warning in the result/log, not a block.
+  - "DHCP check" (lead, 2026-12-31): accept IPv4 address + default
+    route as evidence that auto-configuration worked (the live media
+    uses NetworkManager by default); the step reports the interface,
+    IP and gateway found. No `nmcli`/`dhcpcd` status probing.
+  - Failure handling (lead, 2026-12-31): check-only. Never start or
+    restart `dhcpcd`/NetworkManager; send the user to the shell
+    (e.g. `nmtui`) to fix manually, then retry.
+  - Ethernet by default (lead, 2026-12-31): Wi-Fi can be a struggle on
+    laptops, so this step assumes an ethernet cable. A Wi-Fi option
+    comes later — see Deferred features.
 - Goal: replace the "Configure the network" placeholder with a real,
   read-only check step. On success the user sees which interface got an
   address and that the internet is reachable; on failure the result
   screen shows what was missing and offers retry / back / shell.
-- Tasks (to be finalised once the open decisions are confirmed):
+- Tasks:
   1. `steps/network.py`: real `NetworkStep` (replace the placeholder
      for this step only; the other 8 stay placeholders).
   2. Checks, in order, TUI suspended for the ping (real terminal):
      `ip -brief addr` / `ip addr` (parse IPv4 addresses per interface),
      `ip route` (default route present?), then `ping -c 3 -W 3 1.1.1.1`
-     (exit code gates the step), then the DNS ping if approved.
-     Pure parsing functions for the `ip` output, unit-tested against
-     fixture text.
+     (exit code gates the step), then `ping -c 3 -W 3 gentoo.org`
+     (DNS check; warning only, never blocks). Pure parsing functions
+     for the `ip` output, unit-tested against fixture text. Ethernet
+     interfaces are the expectation; no Wi-Fi handling in this round.
   3. No configuration: no `dhcpcd`/`nmcli`/`nmtui` invocation by the
      script, no edits to `/etc` or any system file. The step description
      / failure hint tells the user to fix manually in the shell
@@ -321,8 +320,9 @@ implemented until the lead agrees.
   4. `--dry-run`: commands are printed/logged by the runner, never
      executed (existing runner behaviour).
   5. Tests: parsing fixtures (no address, address but no default route,
-     address + default route), ping success/failure, dry-run executes
-     nothing — all simulated/mocked. No test runs real `ip`/`ping`.
+     address + default route), ping success/failure, DNS warning does
+     not block, dry-run executes nothing — all simulated/mocked. No
+     test runs real `ip`/`ping`.
 - Safety / critical commands: `ip addr` / `ip route` are read-only;
   `ping` sends outbound probe packets. Workers must **simulate** all of
   them (mocked subprocess/runner) and never run real `ip`/`ping` during
@@ -346,7 +346,9 @@ _(None yet. Manager records suggestions here; the lead decides.)_
 
 ## Deferred features — do NOT implement unless the lead asks
 
-_(None yet.)_
+- **Wi-Fi option for "Configure the network"** (lead, 2026-12-31):
+  Round 3 assumes an ethernet cable. A Wi-Fi option (e.g. via `nmtui`)
+  comes later.
 
 ## Lessons learned
 
