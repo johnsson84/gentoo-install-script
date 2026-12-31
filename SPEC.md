@@ -14,10 +14,10 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 1 (skeleton) — **done** (2026-12-31, committed
-  to `dev`).
-- **Next step:** lead describes the next handbook step (Round 2). Manager
-  drafts it in `SPEC.md` for approval before any worker is created.
+- **Current round:** Round 2 (navigation: go back / redo steps) —
+  drafted, awaiting lead approval.
+- **Next step:** lead approves/edits Round 2; then manager delegates a
+  coder, then a reviewer, then commits and pushes `dev`.
 - **Releases:** none.
 
 ## Releases
@@ -139,9 +139,61 @@ implemented until the lead agrees.
   noted: out-of-range `select` in `show_result` (unreachable via real
   backends), unknown menu `kind` falls through to run, log-dir `OSError`
   not caught. Deferred: DemoStep visible marker in non-dry-run mode.
-  Lead-only ISO check (Python/curses on the minimal CD) still unclaimed.
+  Lead-only ISO check (Python/curses on the minimal CD): confirmed by
+  the lead (see next bullet).
+- Lead verification (2026-12-31): the program starts fine from the install
+  image and the demo step runs. Python/curses presence on the minimal CD
+  is therefore confirmed by the lead.
 - Manager final check: **passed** (2026-12-31) — 60 tests OK, `--help`
   works, no tracked docs edited by workers, no critical commands run.
+
+---
+
+## Round 2 — Navigation: go back through steps and redo them
+
+- Status: **proposed** (awaiting lead approval, 2026-12-31)
+- Handbook section(s): none — navigation framework only.
+- Lead decisions (2026-12-31):
+  - The wizard must let the user go back through steps and redo a step,
+    not just continue from where it left off. (Lead tested Round 1 on
+    the install image; the skeleton starts fine there.)
+  - Open design decisions for the lead (manager proposals in brackets):
+    1. Step overview / jump menu at the welcome screen, listing all steps
+       with completed/current markers, plus Continue/Start — or keep only
+       the one-step Back button? [Propose: overview menu.]
+    2. May the user jump ahead to a step whose predecessors are not
+       completed? [Propose: no — only completed steps and the current
+       (next) step are selectable; future steps are locked until the
+       previous ones are done.]
+    3. A "Start over / reset progress" option that clears saved state?
+       [Propose: yes, behind a confirmation; clears state only, never
+       touches the target system.]
+    4. Redoing an earlier step: keep later steps marked completed, or
+       invalidate (un-mark) them? [Propose for now: keep them — only one
+       demo step exists. Revisit when real handbook steps land.]
+- Goal: a user can, at any point, see all steps, jump back to any
+  completed/current step, redo it, and continue forward again — including
+  from the finish screen. Completed steps are visibly marked.
+- Tasks (to be finalised once the design decisions above are confirmed):
+  1. Step overview menu (welcome screen) with completed/current markers;
+     selecting a step jumps to it (subject to the lock rule).
+  2. Finish screen gains a "Back to steps" / review option.
+  3. Completed markers on step screens / info lines; Back keeps working
+     one step at a time as a shortcut.
+  4. Reset/start-over option with confirmation (if approved).
+  5. Tests: jump back and redo a completed step, lock rule, finish-screen
+     back, reset clears state — all simulated, no root, no real commands.
+- Safety / critical commands: **none**. Navigation only; the demo step
+  still runs no real commands.
+- Acceptance criteria:
+  - After completing a step, the user can return to it and run it again
+    without restarting the installer.
+  - The overview shows which steps are done, which is current, and which
+    are locked.
+  - The full test suite passes; no test touches real system state.
+- Implementation notes: _(pending)_
+- Review verdict: _(pending)_
+- Manager final check: _(pending)_
 
 ---
 
