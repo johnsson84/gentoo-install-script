@@ -14,10 +14,12 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4 (Preparing the disks) — **finalised**,
-  coder starting on **4a** (plan/editor only).
-- **Next step:** 4a coder → reviewer → manager final check, commit,
-  push `dev`. Then 4b (execute) as a separate, lead-VM-tested round.
+- **Current round:** Round 4a (disks plan/editor) — **done**
+  (2026-12-31, committed and pushed to `dev`).
+- **Next step:** Round 4b (execute the plan) — drafted separately when
+  the lead is ready; destructive, lead-VM-tested only. **Caution:**
+  4a Finalize marks the step completed even though nothing executed;
+  4b must not trust a leftover completion flag (see Round 4 notes).
 - **Releases:** none.
 
 ## Releases
@@ -359,7 +361,7 @@ implemented until the lead agrees.
 
 ## Round 4 — Preparing the disks
 
-- Status: **finalised** (2026-12-31) — 4a coder starting.
+- Status: **4a done** (2026-12-31); **4b not started**.
 - Handbook section(s): Handbook:AMD64/Installation/Disks
   ("Partitioning the disk with GPT for UEFI", "Creating file systems",
   "Mounting the root partition").
@@ -472,9 +474,24 @@ implemented until the lead agrees.
 - Acceptance criteria (4a): the layout menu is editable and validated;
   the plan preview matches the approved layout exactly; `--dry-run`
   never executes anything; shell escape shows the exit banner.
-- Implementation notes: _(pending)_
-- Review verdict: _(pending)_
-- Manager final check: _(pending)_
+- Implementation notes (4a): Drive list from `lsblk -J` (whole disks
+  only, pure parser); layout editor in both backends (Enter edits:
+  cycle for fs/toggle, size prompt, `/` = remainder, validation);
+  swap rule ≤8 GiB → RAM, >8 GiB → half; pure `build_plan` producing
+  the handbook-ordered command list (parted-based partitioning);
+  shell-escape banner in `runner.run_shell`; manual path records
+  `state.data["disks"] = {"manual": True}`. 173 tests (was 119).
+  Known 4a limitation: a confirmed Finalize preview returns rc 0, so
+  the wizard marks `disks` completed and unlocks later steps even
+  though nothing ran — **4b must require fresh execution before
+  trusting completion, and the lead must reset state before VM
+  testing 4b.**
+- Review verdict: **PASS** (re-review, 2026-12-31) after fix round 1
+  (/home enable prompts for size, `--dry-run` drive screen no parse
+  error, `CursesUI.prompt` tests). First reviewer PASS with the
+  4b-readiness blocker noted above.
+- Manager final check: **passed** (2026-12-31) — 173 tests OK; no
+  tracked docs edited by workers; nothing destructive executed.
 
 ---
 

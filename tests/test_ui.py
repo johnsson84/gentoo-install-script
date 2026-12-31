@@ -1,6 +1,7 @@
 import io
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -92,12 +93,84 @@ class TestCursesTitleDrawing(unittest.TestCase):
         self.assertEqual([c[0] for c in title_calls],
                          list(range(title_calls[0][0], title_calls[0][0] + len(title_calls))))
 
+    def test_prompt_reads_getstr_and_restores_terminal_modes(self):
+        class PromptStdscr(FakeStdscr):
+            def __init__(self):
+                super().__init__(24, 80)
+                self.getstr_calls = []
+
+            def getstr(self, y, x, n):
+                self.getstr_calls.append((y, x, n))
+                return b"3"
+
+        fake = PromptStdscr()
+        obj = object.__new__(ui.CursesUI)
+        obj._stdscr = fake
+        with unittest.mock.patch.object(ui.curses, "echo"), \
+                unittest.mock.patch.object(ui.curses, "noecho"), \
+                unittest.mock.patch.object(ui.curses, "curs_set"):
+            self.assertEqual(obj.prompt("Size in GiB:"), "3")
+        self.assertEqual(len(fake.getstr_calls), 1)
+
     def test_plain_title_fallback_is_centered_and_bold(self):
         cols = 40  # too narrow for the art
         fake = self._draw(24, cols)
         self.assertEqual(fake.calls[0][2], ui.PLAIN_TITLE)
         self.assertEqual(fake.calls[0][1], (cols - len(ui.PLAIN_TITLE)) // 2)
         self.assertEqual(fake.calls[0][3], ui.curses.A_BOLD)
+
+
+@unittest.skipIf(ui.curses is None, "curses is not available")
+class TestCursesPrompt(unittest.TestCase):
+    """CursesUI.prompt via a fake stdscr (no real terminal)."""
+
+    def _make_ui(self, getstr_result=None, getstr_exc=None):
+        class PromptStdscr(FakeStdscr):
+            def __init__(self):
+                super().__init__(24, 80)
+                self.getstr_calls = []
+
+            def getstr(self, y, x, n):
+                self.getstr_calls.append((y, x, n))
+                if getstr_exc is not None:
+                    raise getstr_exc
+                return getstr_result
+
+        fake = PromptStdscr()
+        obj = object.__new__(ui.CursesUI)  # bypass __init__ (no real terminal)
+        obj._stdscr = fake
+        return obj, fake
+
+    def _prompt(self, obj, text, **kwargs):
+        with unittest.mock.patch.object(ui.curses, "echo"), \
+                unittest.mock.patch.object(ui.curses, "noecho"), \
+                unittest.mock.patch.object(ui.curses, "curs_set"):
+            return obj.prompt(text, **kwargs)
+
+    def test_value_returned(self):
+        obj, fake = self._make_ui(getstr_result=b"3")
+        self.assertEqual(self._prompt(obj, "Size in GiB:"), "3")
+        self.assertEqual(len(fake.getstr_calls), 1)
+        obj, _fake = self._make_ui(getstr_result="  4  ")
+        self.assertEqual(self._prompt(obj, "Size in GiB:"), "4")
+
+    def test_default_on_empty(self):
+        obj, fake = self._make_ui(getstr_result=b"")
+        self.assertEqual(self._prompt(obj, "Size in GiB:", default="2"), "2")
+        self.assertTrue(any("[2]" in call[2] for call in fake.calls),
+                        fake.calls)
+
+    def test_empty_without_default_returns_empty_string(self):
+        obj, _fake = self._make_ui(getstr_result=b"")
+        self.assertEqual(self._prompt(obj, "Size in GiB:"), "")
+
+    def test_curses_error_returns_none(self):
+        obj, _fake = self._make_ui(getstr_exc=ui.curses.error("interrupted"))
+        self.assertIsNone(self._prompt(obj, "Size in GiB:"))
+
+    def test_keyboard_interrupt_returns_none(self):
+        obj, _fake = self._make_ui(getstr_exc=KeyboardInterrupt())
+        self.assertIsNone(self._prompt(obj, "Size in GiB:"))
 
 
 class TestSelectionSkipping(unittest.TestCase):
@@ -206,6 +279,15 @@ class TestPlainTextUI(unittest.TestCase):
         u = FakePlainUI(["1"], cols=200)
         u.show_menu(ui.TITLE_ART, ui.PLAIN_TITLE, ["Go"])
         self.assertIn(ui.TITLE_ART[0], u.output.getvalue())
+
+    def test_prompt_returns_answer_and_uses_default_on_empty(self):
+        u = FakePlainUI(["4", ""])
+        self.assertEqual(u.prompt("Size in GiB:"), "4")
+        self.assertEqual(u.prompt("Size in GiB:", default="2"), "2")
+
+    def test_prompt_eof_returns_none(self):
+        u = ui.PlainTextUI(input_func=lambda _p: (_ for _ in ()).throw(EOFError()))
+        self.assertIsNone(u.prompt("Size:"))
 
     def test_show_result_success_and_failure(self):
         success = RunResult(command=["echo", "hi"], returncode=0,

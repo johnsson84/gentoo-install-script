@@ -474,10 +474,11 @@ class TestDefaultSteps(unittest.TestCase):
                           "Finalizing"])
 
     def test_placeholder_steps_run_no_commands_and_write_marker(self):
-        # Round 3: the network step is real (check-only); the other
-        # eight remain placeholders.
-        placeholders = [s for s in build_default_steps() if s.id != "network"]
-        self.assertEqual(len(placeholders), 8)
+        # Round 4a: network is real (check-only) and disks is real
+        # (plan/editor only); the other seven remain placeholders.
+        placeholders = [s for s in build_default_steps()
+                        if s.id not in ("network", "disks")]
+        self.assertEqual(len(placeholders), 7)
         with tempfile.TemporaryDirectory() as tmp:
             for step in placeholders:
                 with self.subTest(step=step.id):

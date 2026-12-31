@@ -362,8 +362,9 @@ class TestNetworkStep(unittest.TestCase):
 
     def test_other_steps_stay_placeholders(self):
         from gentoo_install.steps import build_default_steps
-        others = [s for s in build_default_steps() if s.id != "network"]
-        self.assertEqual(len(others), 8)
+        others = [s for s in build_default_steps()
+                  if s.id not in ("network", "disks")]
+        self.assertEqual(len(others), 7)
         with tempfile.TemporaryDirectory() as tmp:
             for step in others:
                 with self.subTest(step=step.id):

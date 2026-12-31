@@ -33,11 +33,20 @@ SEPARATOR = "-------"
 
 @dataclass
 class StepContext:
-    """What a step needs to run: dry-run flag, log dir, and TUI suspension."""
+    """What a step needs to run: dry-run flag, log dir, and TUI suspension.
+
+    ``ui`` and ``state`` are optional so simple steps can be exercised
+    without a UI; interactive steps (Round 4a disks) use ``ui`` for their
+    own menus/prompts and record choices in ``state.data`` before the
+    wizard persists it. Both default to ``None`` for backwards
+    compatibility with existing three-argument constructions.
+    """
 
     dry_run: bool
     log_dir: Path
     suspended: object  # Callable[[], AbstractContextManager[None]]
+    ui: object = None
+    state: object = None
 
 
 class Step:
@@ -164,6 +173,8 @@ class Wizard:
             dry_run=self.dry_run,
             log_dir=self.log_dir,
             suspended=self.ui.suspended,
+            ui=self.ui,
+            state=self.state,
         )
 
     def _shell_escape(self) -> None:

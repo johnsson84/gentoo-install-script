@@ -175,6 +175,15 @@ class BaseUI:
     ) -> MenuResult:
         raise NotImplementedError
 
+    def prompt(self, text: str, *, default: str | None = None) -> str | None:
+        """Ask the user to type a value; return it stripped, or None to cancel.
+
+        ``default`` is shown as a hint; an empty answer returns the default
+        when one is given, else ``""``. ``None`` means the input was
+        aborted (EOF / Ctrl-C) and the caller should leave the value alone.
+        """
+        raise NotImplementedError
+
     def show_result(self, result) -> str:
         """Show the post-run result screen; return an action string."""
         items, actions = result_items(result)
@@ -233,6 +242,34 @@ class CursesUI(BaseUI):
                 self._stdscr.refresh()
             except curses.error:
                 pass
+
+    def prompt(self, text: str, *, default: str | None = None) -> str | None:
+        prompt_text = f"{text} " + (f"[{default}] " if default is not None else "")
+        try:
+            self._stdscr.erase()
+            self._addstr(1, 2, prompt_text)
+            self._stdscr.refresh()
+            curses.echo()
+            try:
+                curses.curs_set(1)
+            except curses.error:
+                pass
+            try:
+                raw = self._stdscr.getstr(1, 2 + len(prompt_text), 64)
+            finally:
+                curses.noecho()
+                try:
+                    curses.curs_set(0)
+                except curses.error:
+                    pass
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="replace")
+            answer = raw.strip()
+            return default if answer == "" and default is not None else answer
+        except KeyboardInterrupt:
+            return None
+        except curses.error:
+            return None
 
     # -- drawing -----------------------------------------------------------
 
@@ -353,6 +390,18 @@ class PlainTextUI(BaseUI):
         self._input = input_func if input_func is not None else input
         self._print = print_func if print_func is not None else print
         self._size_func = size_func if size_func is not None else shutil.get_terminal_size
+
+    def prompt(self, text: str, *, default: str | None = None) -> str | None:
+        prompt_text = f"{text} " + (f"[{default}] " if default is not None else "")
+        try:
+            raw = self._input(prompt_text).strip()
+        except EOFError:
+            return None
+        except KeyboardInterrupt:
+            return None
+        if raw == "" and default is not None:
+            return default
+        return raw
 
     @contextlib.contextmanager
     def suspended(self) -> AbstractContextManager[None]:

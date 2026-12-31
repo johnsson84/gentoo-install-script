@@ -1,18 +1,830 @@
-"""Handbook chapter: Preparing the disks. Round 2 placeholder -- no commands."""
+"""Handbook chapter: Preparing the disks (Round 4a: plan/editor only).
+
+Round 4a never executes a destructive command. It
+
+* lists whole disks parsed from ``lsblk -J`` (read-only),
+* lets the user edit a GPT layout in the UI (curses or plain text),
+* builds the handbook-ordered command plan as a pure function, and
+* shows that plan on the real terminal and asks for confirmation.
+
+Finalizing returns a success result carrying the plan in
+``state.data["disks"]`` -- execution is Round 4b, lead-VM-tested only.
+The manual path drops to a shell (banner via :func:`runner.run_shell`)
+and, on return, asks whether to mark the step finished; confirming
+records ``state.data["disks"]["manual"] = True`` and returns success so
+the wizard marks the step completed.
+
+Read-only data sources are injectable (``disk_fetcher`` /
+``meminfo_reader`` on :class:`DisksStep`) so tests run on fixtures only:
+no real ``lsblk`` and no real ``/proc/meminfo`` access in tests.
+
+Layout model: sizes are stored in MiB. ``/efi`` (FAT32, 2 GiB) and
+``/boot`` (ext4, 2 GiB) are always present; swap defaults from RAM
+(<= 8 GiB RAM -> swap = RAM, > 8 GiB -> half of RAM, rounded to the
+nearest GiB) and can be resized or disabled (0 GiB); ``/home`` is off
+by default and needs a size when enabled; ``/`` gets the remainder.
+Partitioning in the plan uses scriptable ``parted -s`` entries
+(``mklabel gpt``, ``mkpart`` with the filesystem type, ``set 1 esp
+on``) plus ``wipefs -a`` -- pure argv, no stdin script. If ``parted``
+turns out to be absent from the live image, Round 4b can swap just the
+partitioning entries for an fdisk stdin script without changing the
+rest of the plan format.
+"""
 
 from __future__ import annotations
 
-from .placeholder import PlaceholderStep
+import json
+import re
+import shlex
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .. import runner
+from ..runner import RunResult
+from ..ui import PLAIN_TITLE, TITLE_ART, MenuResult
+from ..wizard import Step, StepContext
+
+LSBLK_CMD: tuple[str, ...] = (
+    "lsblk", "-J", "-o", "NAME,SIZE,MODEL,SERIAL,TYPE,FSTYPE,MOUNTPOINT",
+)
+MEMINFO_PATH = Path("/proc/meminfo")
+MIB = 1024 * 1024
+EFI_SIZE_MIB = 2048
+BOOT_SIZE_MIB = 2048
+MIN_SIZE_MIB = 1024
+ROOT_MIN_MIB = 1024
+RAM_8_GIB_KIB = 8 * 1024 * 1024
+FALLBACK_SWAP_MIB = 4096
+FILESYSTEMS: tuple[str, ...] = ("xfs", "btrfs")
+MOUNT_POINT = "/mnt/gentoo"
+
+_SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGTPE]?)B?$", re.IGNORECASE)
+_MEMTOTAL_RE = re.compile(r"^MemTotal:\s*(\d+)\s*kB\b", re.MULTILINE)
+_PARTITION_SUFFIX_RE = re.compile(r"^(nvme\d+n\d+|mmcblk\d+|loop\d+)$")
 
 
-class DisksStep(PlaceholderStep):
-    id = "disks"
-    title = "Preparing the disks"
-    description = (
-        "Handbook chapter 'Preparing the disks'. Round 2 placeholder: "
-        "it executes no real commands; it only writes a marker to the log "
-        "file so navigation can be exercised without root."
+# ---------------------------------------------------------------------------
+# Pure helpers: sizes, lsblk, meminfo
+# ---------------------------------------------------------------------------
+
+def parse_size_mib(value: object) -> int:
+    """Convert an ``lsblk`` size to MiB.
+
+    Strings are human sizes (``"232.9G"``, ``"500M"``, ``"1024K"`` --
+    suffixes are binary powers of 1024); plain numbers are bytes.
+    Raises :class:`ValueError` for unrecognised strings.
+    """
+    if isinstance(value, bool):
+        raise ValueError(f"invalid size: {value!r}")
+    if isinstance(value, (int, float)):
+        return int(round(value / MIB))
+    if isinstance(value, str):
+        match = _SIZE_RE.match(value.strip())
+        if not match:
+            raise ValueError(f"unrecognised size: {value!r}")
+        amount = float(match.group(1))
+        factor = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3,
+                  "T": 1024**4, "P": 1024**5, "E": 1024**6}[match.group(2).upper()]
+        return int(round(amount * factor / MIB))
+    raise ValueError(f"invalid size: {value!r}")
+
+
+def format_mib(mib: int) -> str:
+    """Human size for a MiB count: whole GiB when divisible, else MiB."""
+    if mib % 1024 == 0:
+        return f"{mib // 1024} GiB"
+    return f"{mib} MiB"
+
+
+def parse_meminfo_kib(text: str) -> int:
+    """Return ``MemTotal`` in KiB from ``/proc/meminfo`` text."""
+    match = _MEMTOTAL_RE.search(text)
+    if not match:
+        raise ValueError("MemTotal not found in meminfo text")
+    return int(match.group(1))
+
+
+def swap_default_gib(mem_total_kib: int) -> int:
+    """Default swap size in GiB for a RAM total in KiB.
+
+    RAM <= 8 GiB -> swap = RAM; RAM > 8 GiB -> swap = half of RAM,
+    rounded to the nearest GiB (at least 1 GiB).
+    """
+    mem_mib = mem_total_kib // 1024
+    swap_mib = mem_mib if mem_mib <= 8 * 1024 else mem_mib // 2
+    return max(1, (swap_mib + 512) // 1024)
+
+
+@dataclass(frozen=True)
+class PartitionInfo:
+    name: str
+    size_mib: int
+    size_text: str = ""
+    fstype: str = ""
+    mountpoint: str = ""
+
+
+@dataclass(frozen=True)
+class Disk:
+    """A whole disk from ``lsblk -J`` (partitions are nested children)."""
+
+    name: str
+    size_mib: int
+    size_text: str = ""
+    model: str = ""
+    serial: str = ""
+    partitions: tuple[PartitionInfo, ...] = ()
+
+    @property
+    def device(self) -> str:
+        return f"/dev/{self.name}"
+
+    @property
+    def has_partitions(self) -> bool:
+        return bool(self.partitions)
+
+
+def partition_device(disk_name: str, index: int) -> str:
+    """Device path of partition ``index`` (1-based) on ``disk_name``.
+
+    ``nvme``/``mmcblk``/``loop`` devices take a ``p`` separator
+    (``/dev/nvme0n1p1``); others concatenate (``/dev/sda1``).
+    """
+    if _PARTITION_SUFFIX_RE.match(disk_name):
+        return f"/dev/{disk_name}p{index}"
+    return f"/dev/{disk_name}{index}"
+
+
+def _parse_partition(entry: dict) -> PartitionInfo:
+    size_raw = entry.get("size")
+    return PartitionInfo(
+        name=str(entry.get("name", "")),
+        size_mib=parse_size_mib(size_raw) if size_raw not in (None, "") else 0,
+        size_text=size_raw if isinstance(size_raw, str) else "",
+        fstype=str(entry.get("fstype") or ""),
+        mountpoint=str(entry.get("mountpoint") or ""),
     )
 
 
-__all__ = ["DisksStep"]
+def parse_lsblk_json(text: str) -> list[Disk]:
+    """Parse ``lsblk -J`` JSON into whole disks only.
+
+    Entries whose ``type`` is present and not ``"disk"`` are skipped;
+    partitions come from each disk's nested ``children``. Raises
+    :class:`ValueError` on malformed JSON or a missing/non-list
+    ``blockdevices`` key.
+    """
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid lsblk JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("lsblk JSON payload is not an object")
+    entries = payload.get("blockdevices")
+    if not isinstance(entries, list):
+        raise ValueError("lsblk JSON has no 'blockdevices' list")
+    disks: list[Disk] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("name"):
+            continue
+        if entry.get("type") not in (None, "disk"):
+            continue  # partitions / loop / rom / ... are not whole disks
+        children = entry.get("children") or []
+        disks.append(Disk(
+            name=str(entry["name"]),
+            size_mib=parse_size_mib(entry.get("size", 0)),
+            size_text=entry.get("size") if isinstance(entry.get("size"), str) else "",
+            model=str(entry.get("model") or ""),
+            serial=str(entry.get("serial") or ""),
+            partitions=tuple(_parse_partition(c) for c in children
+                             if isinstance(c, dict) and c.get("name")),
+        ))
+    return disks
+
+
+def drive_menu_item(disk: Disk) -> str:
+    """One-line description of a disk for the selection menu."""
+    size = disk.size_text or format_mib(disk.size_mib)
+    parts = [f"/dev/{disk.name} — {size}"]
+    if disk.model:
+        parts.append(disk.model)
+    if disk.serial:
+        parts.append(f"SN {disk.serial}")
+    if disk.partitions:
+        count = len(disk.partitions)
+        parts.append(f"({count} existing partition{'s' if count != 1 else ''})")
+    return " — ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Layout model
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PartitionSpec:
+    filesystem: str
+    size_mib: int | None = None
+    enabled: bool = True
+
+
+@dataclass
+class DiskLayout:
+    efi: PartitionSpec = field(default_factory=lambda: PartitionSpec("vfat", EFI_SIZE_MIB))
+    boot: PartitionSpec = field(default_factory=lambda: PartitionSpec("ext4", BOOT_SIZE_MIB))
+    swap: PartitionSpec = field(default_factory=lambda: PartitionSpec("swap", FALLBACK_SWAP_MIB))
+    home: PartitionSpec = field(default_factory=lambda: PartitionSpec("xfs", None, enabled=False))
+    root: PartitionSpec = field(default_factory=lambda: PartitionSpec("xfs", None))
+    encrypt: bool = False
+
+
+def default_layout(disk: Disk, mem_total_kib: int | None) -> DiskLayout:
+    """Default layout for ``disk``; swap defaults from RAM when known."""
+    if mem_total_kib:
+        swap_mib = swap_default_gib(mem_total_kib) * 1024
+    else:
+        swap_mib = FALLBACK_SWAP_MIB
+    return DiskLayout(swap=PartitionSpec("swap", swap_mib))
+
+
+def fixed_size_mib(layout: DiskLayout) -> int:
+    """MiB taken by every non-root partition that is enabled."""
+    total = (layout.efi.size_mib or 0) + (layout.boot.size_mib or 0)
+    if layout.swap.enabled:
+        total += layout.swap.size_mib or 0
+    if layout.home.enabled:
+        total += layout.home.size_mib or 0
+    return total
+
+
+def root_size_mib(disk: Disk, layout: DiskLayout) -> int:
+    """``/`` gets whatever is left of the disk (may be <= 0 if invalid)."""
+    return disk.size_mib - fixed_size_mib(layout)
+
+
+def validate_layout(disk: Disk, layout: DiskLayout) -> list[str]:
+    """Return a list of problems with ``layout`` for ``disk`` (empty = OK)."""
+    errors: list[str] = []
+    if disk.size_mib <= 0:
+        errors.append("Disk size is unknown (0 MiB); cannot build a layout.")
+    for label, spec in (("/efi", layout.efi), ("/boot", layout.boot)):
+        if spec.size_mib is None or spec.size_mib < MIN_SIZE_MIB:
+            errors.append(f"{label} needs a size of at least 1 GiB.")
+    if layout.swap.enabled and (layout.swap.size_mib is None
+                                or layout.swap.size_mib < MIN_SIZE_MIB):
+        errors.append("Swap needs a size of at least 1 GiB (or disable swap).")
+    if layout.home.enabled and (layout.home.size_mib is None
+                                or layout.home.size_mib < MIN_SIZE_MIB):
+        errors.append("/home needs a size of at least 1 GiB when enabled.")
+    if layout.home.filesystem not in FILESYSTEMS:
+        errors.append(f"/home filesystem must be one of {', '.join(FILESYSTEMS)}.")
+    if layout.root.filesystem not in FILESYSTEMS:
+        errors.append(f"/ filesystem must be one of {', '.join(FILESYSTEMS)}.")
+    root_mib = root_size_mib(disk, layout)
+    if root_mib < ROOT_MIN_MIB:
+        errors.append(
+            f"Sizes do not fit on /dev/{disk.name}: fixed partitions take "
+            f"{format_mib(fixed_size_mib(layout))} of {format_mib(disk.size_mib)}, "
+            f"leaving {format_mib(root_mib)} for / (needs at least 1 GiB).")
+    return errors
+
+
+def layout_to_dict(disk: Disk, layout: DiskLayout) -> dict:
+    """JSON-serialisable snapshot of ``layout`` for ``disk`` (state)."""
+    def spec(s: PartitionSpec, *, enabled: bool | None = None) -> dict:
+        return {"filesystem": s.filesystem, "size_mib": s.size_mib,
+                "enabled": s.enabled if enabled is None else enabled}
+
+    return {
+        "efi": spec(layout.efi),
+        "boot": spec(layout.boot),
+        "swap": spec(layout.swap),
+        "home": spec(layout.home),
+        "root": {"filesystem": layout.root.filesystem,
+                 "size_mib": root_size_mib(disk, layout), "enabled": True},
+        "encrypt": bool(layout.encrypt),
+    }
+
+
+def _cycle_filesystem(current: str) -> str:
+    return FILESYSTEMS[(FILESYSTEMS.index(current) + 1) % len(FILESYSTEMS)] \
+        if current in FILESYSTEMS else FILESYSTEMS[0]
+
+
+# ---------------------------------------------------------------------------
+# Plan builder (pure -- builds only, never executes)
+# ---------------------------------------------------------------------------
+
+def _partition_table(disk: Disk, layout: DiskLayout) -> list[tuple[str, str, int, str]]:
+    """(label, filesystem, size_mib, device) per partition, in order."""
+    table: list[tuple[str, str, int, str]] = [
+        ("ESP", "fat32", layout.efi.size_mib or 0, partition_device(disk.name, 1)),
+        ("/boot", "ext4", layout.boot.size_mib or 0, partition_device(disk.name, 2)),
+    ]
+    index = 2
+    if layout.swap.enabled:
+        index += 1
+        table.append(("swap", "linux-swap(v1)", layout.swap.size_mib or 0,
+                      partition_device(disk.name, index)))
+    if layout.home.enabled:
+        index += 1
+        table.append(("/home", layout.home.filesystem, layout.home.size_mib or 0,
+                      partition_device(disk.name, index)))
+    index += 1
+    table.append(("/", layout.root.filesystem, root_size_mib(disk, layout),
+                  partition_device(disk.name, index)))
+    return table
+
+
+def _mkfs_command(filesystem: str, target: str) -> list[str]:
+    if filesystem == "vfat":
+        return ["mkfs.vfat", "-F", "32", target]
+    if filesystem == "ext4":
+        return ["mkfs.ext4", "-T", "small", target]
+    return [f"mkfs.{filesystem}", target]
+
+
+def build_plan(disk: Disk, layout: DiskLayout) -> list[list[str]]:
+    """Ordered command list for ``(disk, layout)`` in handbook order.
+
+    Pure: builds a plan only, never runs anything. Raises
+    :class:`ValueError` when the layout does not validate.
+    """
+    errors = validate_layout(disk, layout)
+    if errors:
+        raise ValueError("; ".join(errors))
+    plan: list[list[str]] = []
+    table = _partition_table(disk, layout)
+    by_label = {label: (fs, dev) for label, fs, _size, dev in table}
+
+    # 1. GPT wipe + partitions (scriptable parted entries).
+    plan.append(["wipefs", "-a", disk.device])
+    plan.append(["parted", "-s", "-a", "optimal", disk.device, "mklabel", "gpt"])
+    offset = 1  # first partition starts 1 MiB in (alignment gap)
+    for position, (label, filesystem, size_mib, _dev) in enumerate(table, start=1):
+        start = f"{offset}MiB"
+        if position == len(table):
+            end = "100%"
+        else:
+            end = f"{offset + size_mib}MiB"
+            offset = offset + size_mib
+        plan.append(["parted", "-s", "-a", "optimal", disk.device, "mkpart",
+                     label, filesystem, start, end])
+    plan.append(["parted", "-s", "-a", "optimal", disk.device, "set", "1", "esp", "on"])
+
+    # 2. Swap, activated before any mounting.
+    if layout.swap.enabled:
+        swap_dev = by_label["swap"][1]
+        plan.append(["mkswap", swap_dev])
+        plan.append(["swapon", swap_dev])
+
+    def target(label: str) -> str:
+        # Encrypted volumes live on /dev/mapper/<name>; the rest on the
+        # partition device itself.
+        mapper_names = {"/home": "home", "/": "root"}
+        if layout.encrypt and label in mapper_names:
+            return f"/dev/mapper/{mapper_names[label]}"
+        return by_label[label][1]
+
+    # 3. Encryption first (LUKS format + open + mkfs on the mapper
+    # devices), then the unencrypted /efi and /boot filesystems.
+    if layout.encrypt:
+        for label in ("/home", "/"):
+            if label == "/home" and not layout.home.enabled:
+                continue
+            plan.append(["cryptsetup", "luksFormat", by_label[label][1]])
+            plan.append(["cryptsetup", "luksOpen", by_label[label][1],
+                         {"/home": "home", "/": "root"}[label]])
+            plan.append(_mkfs_command(by_label[label][0], target(label)))
+        plan.append(_mkfs_command("vfat", target("ESP")))
+        plan.append(_mkfs_command("ext4", target("/boot")))
+    else:
+        plan.append(_mkfs_command("vfat", target("ESP")))
+        plan.append(_mkfs_command("ext4", target("/boot")))
+        if layout.home.enabled:
+            plan.append(_mkfs_command(by_label["/home"][0], target("/home")))
+        plan.append(_mkfs_command(by_label["/"][0], target("/")))
+
+    # 4. Mount root first, then the subdirectories, then the rest.
+    plan.append(["mkdir", "-p", MOUNT_POINT])
+    plan.append(["mount", target("/"), MOUNT_POINT])
+    subdirs = [f"{MOUNT_POINT}/efi", f"{MOUNT_POINT}/boot"]
+    if layout.home.enabled:
+        subdirs.append(f"{MOUNT_POINT}/home")
+    plan.append(["mkdir", "-p", *subdirs])
+    plan.append(["mount", target("ESP"), f"{MOUNT_POINT}/efi"])
+    plan.append(["mount", target("/boot"), f"{MOUNT_POINT}/boot"])
+    if layout.home.enabled:
+        plan.append(["mount", target("/home"), f"{MOUNT_POINT}/home"])
+    return plan
+
+
+def format_plan(disk: Disk, layout: DiskLayout, plan: list[list[str]]) -> list[str]:
+    """Numbered, human-readable rendering of ``plan`` for the preview."""
+    lines = [
+        f"Disk plan for /dev/{disk.name} ({disk.size_text or format_mib(disk.size_mib)})"
+        f" -- Round 4a preview only; nothing will be executed.",
+        f"Encryption: {'on (LUKS: /home and /)' if layout.encrypt else 'off'}"
+        f"   Swap: {'off' if not layout.swap.enabled else format_mib(layout.swap.size_mib or 0)}"
+        f"   /home: {'off' if not layout.home.enabled else f'{layout.home.filesystem}, {format_mib(layout.home.size_mib or 0)}'}",
+        "",
+    ]
+    lines.extend(f"{i}. {shlex.join(cmd)}" for i, cmd in enumerate(plan, start=1))
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# Step
+# ---------------------------------------------------------------------------
+
+class DisksStep(Step):
+    id = "disks"
+    title = "Preparing the disks"
+    description = (
+        "Round 4a: choose a disk and edit a GPT layout, then preview the "
+        "full plan. Nothing destructive is executed -- Finalize only "
+        "shows the plan for confirmation. You can also do it manually "
+        "in the shell and mark this step finished."
+    )
+
+    def __init__(self, *, disk_fetcher=None, meminfo_reader=None) -> None:
+        # Injectable read-only data sources (tests use fixtures):
+        # disk_fetcher(ctx) -> list[Disk]; meminfo_reader() -> str | int.
+        self._disk_fetcher = disk_fetcher
+        self._meminfo_reader = meminfo_reader
+
+    # -- data fetching -----------------------------------------------------
+
+    def _fetch_disks(self, ctx: StepContext) -> tuple[list[Disk], str | None]:
+        if self._disk_fetcher is not None:
+            try:
+                return list(self._disk_fetcher(ctx)), None
+            except Exception as exc:  # injected source failed: show, don't crash
+                return [], f"Disk listing failed: {exc}"
+        capture = runner.capture_command(
+            LSBLK_CMD, log_dir=ctx.log_dir, dry_run=ctx.dry_run,
+            suspend=ctx.suspended)
+        if capture.returncode != 0:
+            return [], (f"'lsblk -J' exited with {capture.returncode}; "
+                        "could not list disks.")
+        if ctx.dry_run or getattr(capture, "dry_run", False):
+            # Dry-run capture returns empty stdout with rc 0 by design
+            # (nothing was executed); parsing it would be a spurious
+            # error. Report a dry-run/no-disks notice instead.
+            return [], ("[dry-run] 'lsblk -J' was not executed; "
+                        "no disks listed in dry-run mode.")
+        try:
+            return parse_lsblk_json(capture.stdout), None
+        except ValueError as exc:
+            return [], f"Could not parse 'lsblk -J' output: {exc}"
+
+    def _fetch_mem_total_kib(self, ctx: StepContext) -> int | None:
+        try:
+            if self._meminfo_reader is not None:
+                raw = self._meminfo_reader()
+                return raw if isinstance(raw, int) else parse_meminfo_kib(raw)
+            return parse_meminfo_kib(MEMINFO_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+
+    # -- result / state helpers --------------------------------------------
+
+    def _result(self, ctx: StepContext, *, returncode: int, message: str,
+                summary: str | None) -> RunResult:
+        base = runner.log_message(message, log_dir=ctx.log_dir,
+                                  dry_run=ctx.dry_run, command=[self.id])
+        return RunResult(command=base.command, returncode=returncode,
+                         log_path=base.log_path, dry_run=ctx.dry_run,
+                         summary=summary)
+
+    def _record_state(self, ctx: StepContext, data: dict) -> None:
+        if ctx.state is not None:
+            ctx.state.data["disks"] = data
+
+    def _shell_escape(self, ctx: StepContext) -> None:
+        runner.run_shell(suspend=ctx.suspended, dry_run=ctx.dry_run)
+
+    def _confirm(self, ctx: StepContext, prompt: str, *, detail: str = "") -> bool:
+        """Yes/No confirmation (default No); shell escapes re-ask."""
+        info = [prompt] + ([detail] if detail else [])
+        while True:
+            outcome = ctx.ui.show_menu(
+                (), "Confirmation", ["Yes", "No"], info_lines=info, selected=1)
+            if outcome.kind == "select":
+                return outcome.index == 0
+            if outcome.kind == "shell":
+                self._shell_escape(ctx)
+                continue
+            return False
+
+    # -- manual path ---------------------------------------------------------
+
+    def _manual_flow(self, ctx: StepContext) -> RunResult | None:
+        """Shell escape, then ask to mark finished. None = go back."""
+        self._shell_escape(ctx)
+        if self._confirm(ctx, "Mark this step as finished?",
+                         detail="Use this after partitioning/formatting/mounting "
+                                "by hand in the shell. Later steps will not "
+                                "know the layout you made."):
+            self._record_state(ctx, {"manual": True})
+            return self._result(
+                ctx, returncode=0,
+                message="gentoo-install disks: done manually by the user "
+                        "(state.data['disks']['manual'] = true).",
+                summary="Disks done manually. Recorded manual: true in "
+                        "state; no plan was built or executed.")
+        return None
+
+    # -- drive selection -----------------------------------------------------
+
+    def _drive_screen(self, ctx: StepContext, disks: list[Disk],
+                      error: str | None) -> RunResult:
+        manual_index = len(disks)
+        while True:
+            items = [drive_menu_item(d) for d in disks] + [
+                "Do it manually", "Shell escape", "Exit"]
+            info = ["Select a disk to build a layout for (Round 4a: preview only).",
+                    "Disks with existing partitions will be wiped by the plan."]
+            if ctx.dry_run:
+                info.append("[dry-run] 'lsblk -J' is printed, not executed.")
+            if error:
+                info.append(error)
+            if not disks:
+                info.append("No disks listed.")
+            outcome = ctx.ui.show_menu(
+                TITLE_ART, PLAIN_TITLE, items, info_lines=info)
+            if outcome.kind == "select" and outcome.index is not None:
+                if outcome.index < len(disks):
+                    return self._layout_editor(ctx, disks[outcome.index])
+                if outcome.index == manual_index:
+                    manual = self._manual_flow(ctx)
+                    if manual is not None:
+                        return manual
+                    continue  # declined: back to the drive screen
+                if outcome.index == manual_index + 1:
+                    self._shell_escape(ctx)
+                    continue
+                if outcome.index == manual_index + 2:
+                    break
+                continue
+            if outcome.kind == "shell":
+                self._shell_escape(ctx)
+                continue
+            break  # quit / back: leave without finalizing
+        return self._result(
+            ctx, returncode=1,
+            message="gentoo-install disks: left without finalizing; no plan built.",
+            summary="Left the disks step without finalizing. No disk was "
+                    "changed and no plan was built.")
+
+    # -- layout editor ---------------------------------------------------------
+
+    def _editor_items(self, disk: Disk, layout: DiskLayout) -> list[str]:
+        return [
+            f"/efi: FAT32, {format_mib(layout.efi.size_mib or 0)}  "
+            f"(Enter: size in GiB)",
+            f"/boot: ext4, {format_mib(layout.boot.size_mib or 0)}  "
+            f"(Enter: size in GiB)",
+            ("swap: off (Enter: size / disable)"
+             if not layout.swap.enabled else
+             f"swap: {format_mib(layout.swap.size_mib or 0)}  "
+             f"(Enter: size / disable)"),
+            (" /home: off (Enter: enable / size / filesystem)"
+             if not layout.home.enabled else
+             (f"/home: {layout.home.filesystem}, no size set  "
+              f"(Enter: enable / size / filesystem)"
+              if layout.home.size_mib is None else
+              f"/home: {layout.home.filesystem}, "
+              f"{format_mib(layout.home.size_mib)}  "
+              f"(Enter: enable / size / filesystem)" )),
+            f"/: {layout.root.filesystem}, "
+            f"{format_mib(root_size_mib(disk, layout))} (rest of disk, "
+            f"Enter: cycle filesystem)",
+            f"Encrypt?: {'yes' if layout.encrypt else 'no'}  "
+            f"(Enter: toggle; /efi and /boot stay unencrypted)",
+            "Finalize (show plan and confirm)",
+            "Do it manually",
+            "Shell escape",
+            "Exit",
+        ]
+
+    def _prompt_size_gib(self, ctx: StepContext, label: str,
+                         current_mib: int | None, *, allow_zero: bool = False
+                         ) -> tuple[int | None, str | None]:
+        """Prompt for a size in GiB. Returns (size_mib, error); (None, None)
+        means cancelled/unchanged, (0, None) means disable (allow_zero)."""
+        default = str(current_mib // 1024) if current_mib and current_mib % 1024 == 0 else None
+        current = format_mib(current_mib) if current_mib is not None else "no size set"
+        answer = ctx.ui.prompt(
+            f"{label} size in GiB (current: {current}"
+            f"{'; 0 disables' if allow_zero else ''}):", default=default)
+        if answer is None or answer == "":
+            return None, None
+        try:
+            gib = int(answer)
+        except ValueError:
+            return None, f"Invalid size {answer!r}: enter a whole number of GiB."
+        if gib < 0 or (gib == 0 and not allow_zero):
+            return None, (f"Invalid size {gib}: enter at least 1 GiB"
+                          + (" or 0 to disable" if allow_zero else "") + ".")
+        if gib == 0:
+            return 0, None
+        return gib * 1024, None
+
+    def _submenu(self, ctx: StepContext, title: str, items: list[str]) -> int | None:
+        """Pick a sub-menu option; None on back/quit (shell escapes re-show)."""
+        while True:
+            outcome = ctx.ui.show_menu((), title, items)
+            if outcome.kind == "select":
+                return outcome.index
+            if outcome.kind == "shell":
+                self._shell_escape(ctx)
+                continue
+            return None
+
+    def _edit_swap(self, ctx: StepContext, layout: DiskLayout,
+                   default_swap_mib: int, errors: list[str]) -> list[str]:
+        choice = self._submenu(ctx, "Swap", [
+            "Set swap size (GiB)… (0 = disable)",
+            "Disable swap",
+            f"Enable swap with default size ({format_mib(default_swap_mib)})",
+            "Cancel",
+        ])
+        if choice == 0:
+            size, error = self._prompt_size_gib(
+                ctx, "swap", layout.swap.size_mib, allow_zero=True)
+            if error:
+                return [error]
+            if size == 0:
+                layout.swap.enabled = False
+            elif size is not None:
+                layout.swap.size_mib, layout.swap.enabled = size, True
+        elif choice == 1:
+            layout.swap.enabled = False
+        elif choice == 2:
+            layout.swap.size_mib, layout.swap.enabled = default_swap_mib, True
+        return errors
+
+    def _edit_home(self, ctx: StepContext, layout: DiskLayout) -> list[str]:
+        choice = self._submenu(ctx, "/home", [
+            f"{'Disable' if layout.home.enabled else 'Enable'} /home",
+            "Set /home size (GiB)…",
+            f"Cycle filesystem ({layout.home.filesystem} → "
+            f"{_cycle_filesystem(layout.home.filesystem)})",
+            "Cancel",
+        ])
+        if choice == 0:
+            if layout.home.enabled:
+                layout.home.enabled = False
+            else:
+                # Enabling requires a size: prompt for it immediately
+                # rather than leaving an enabled-but-unsized /home. If
+                # the prompt is cancelled or invalid, /home stays
+                # enabled with no size set -- the editor shows that
+                # state and Finalize validation blocks until a size
+                # is set (see validate_layout).
+                layout.home.enabled = True
+                size, error = self._prompt_size_gib(
+                    ctx, "/home", layout.home.size_mib)
+                if error:
+                    return [error]
+                if size is not None:
+                    layout.home.size_mib = size
+        elif choice == 1:
+            size, error = self._prompt_size_gib(
+                ctx, "/home", layout.home.size_mib)
+            if error:
+                return [error]
+            if size is not None:
+                layout.home.size_mib = size
+        elif choice == 2:
+            layout.home.filesystem = _cycle_filesystem(layout.home.filesystem)
+        return []
+
+    def _layout_editor(self, ctx: StepContext, disk: Disk) -> RunResult:
+        layout = default_layout(disk, self._fetch_mem_total_kib(ctx))
+        default_swap_mib = layout.swap.size_mib or FALLBACK_SWAP_MIB
+        errors: list[str] = []
+        selected = 0
+        while True:
+            items = self._editor_items(disk, layout)
+            info = [f"Disk: /dev/{disk.name} ({disk.size_text or format_mib(disk.size_mib)})"
+                    + (f" — {disk.model}" if disk.model else ""),
+                    "/ gets the remainder; Finalize only previews the plan (Round 4a)."]
+            if disk.partitions:
+                info.append(f"WARNING: /dev/{disk.name} has {len(disk.partitions)} "
+                            f"existing partition(s) — finalizing the plan would wipe it.")
+            info.extend(errors)
+            outcome = ctx.ui.show_menu(
+                TITLE_ART, PLAIN_TITLE, items, info_lines=info, selected=selected)
+            if outcome.kind == "select" and outcome.index is not None:
+                selected = outcome.index
+                errors = []
+                if outcome.index == 0:
+                    size, error = self._prompt_size_gib(
+                        ctx, "/efi", layout.efi.size_mib)
+                    if error:
+                        errors = [error]
+                    elif size is not None:
+                        layout.efi.size_mib = size
+                elif outcome.index == 1:
+                    size, error = self._prompt_size_gib(
+                        ctx, "/boot", layout.boot.size_mib)
+                    if error:
+                        errors = [error]
+                    elif size is not None:
+                        layout.boot.size_mib = size
+                elif outcome.index == 2:
+                    errors = self._edit_swap(ctx, layout, default_swap_mib, errors)
+                elif outcome.index == 3:
+                    errors = self._edit_home(ctx, layout)
+                elif outcome.index == 4:
+                    layout.root.filesystem = _cycle_filesystem(layout.root.filesystem)
+                elif outcome.index == 5:
+                    layout.encrypt = not layout.encrypt
+                elif outcome.index == 6:
+                    errors = validate_layout(disk, layout)
+                    if errors:
+                        continue
+                    plan = build_plan(disk, layout)
+                    with ctx.suspended():
+                        for line in format_plan(disk, layout, plan):
+                            sys.stdout.write(line + "\n")
+                        sys.stdout.flush()
+                    if self._confirm(
+                            ctx, "Finalize this layout?",
+                            detail="The full plan was shown above. Round 4a "
+                                   "only previews it — nothing will be executed."):
+                        self._record_state(ctx, {
+                            "manual": False, "disk": disk.name,
+                            "layout": layout_to_dict(disk, layout),
+                            "plan": [list(cmd) for cmd in plan],
+                        })
+                        return self._result(
+                            ctx, returncode=0,
+                            message="gentoo-install disks: plan previewed and "
+                                    "confirmed (Round 4a, nothing executed).\n"
+                                    + "\n".join(format_plan(disk, layout, plan)),
+                            summary=f"Plan built for /dev/{disk.name} "
+                                    f"({len(plan)} commands). Round 4a: preview "
+                                    f"only — nothing was executed.")
+                    errors = []
+                elif outcome.index == 7:
+                    manual = self._manual_flow(ctx)
+                    if manual is not None:
+                        return manual
+                elif outcome.index == 8:
+                    self._shell_escape(ctx)
+                elif outcome.index == 9:
+                    break
+                continue
+            if outcome.kind == "shell":
+                self._shell_escape(ctx)
+                continue
+            break  # quit / back: leave without finalizing
+        return self._result(
+            ctx, returncode=1,
+            message="gentoo-install disks: editor exited without finalizing; "
+                    "no plan built.",
+            summary="Editor exited without finalizing. No disk was changed "
+                    "and no plan was built.")
+
+    # -- entry point -----------------------------------------------------------
+
+    def run(self, ctx: StepContext) -> RunResult:
+        if ctx.ui is None:
+            return self._result(
+                ctx, returncode=1,
+                message="gentoo-install disks: no UI available for the editor.",
+                summary="The disks editor needs a UI; nothing was done.")
+        disks, error = self._fetch_disks(ctx)
+        return self._drive_screen(ctx, disks, error)
+
+
+__all__ = [
+    "BOOT_SIZE_MIB",
+    "Disk",
+    "DiskLayout",
+    "EFI_SIZE_MIB",
+    "FILESYSTEMS",
+    "LSBLK_CMD",
+    "MEMINFO_PATH",
+    "MOUNT_POINT",
+    "PartitionInfo",
+    "PartitionSpec",
+    "DisksStep",
+    "build_plan",
+    "default_layout",
+    "drive_menu_item",
+    "fixed_size_mib",
+    "format_mib",
+    "format_plan",
+    "layout_to_dict",
+    "parse_lsblk_json",
+    "parse_meminfo_kib",
+    "parse_size_mib",
+    "partition_device",
+    "root_size_mib",
+    "swap_default_gib",
+    "validate_layout",
+]

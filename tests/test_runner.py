@@ -199,6 +199,22 @@ class TestRunShell(unittest.TestCase):
         self.assertEqual(rc, 127)
         run.assert_called_once_with(["/no/such/shell"])
 
+    def test_shell_escape_prints_exit_banner_before_spawning(self):
+        banner_seen_at_call = []
+
+        def fake_run(argv, **kwargs):
+            banner_seen_at_call.append("installer is paused" in buf.getvalue())
+            banner_seen_at_call.append("Type 'exit'" in buf.getvalue())
+            return unittest.mock.Mock(returncode=0)
+
+        with unittest.mock.patch.object(runner.subprocess, "run", side_effect=fake_run):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = runner.run_shell(shell="/bin/fakeshell")
+        self.assertEqual(rc, 0)
+        self.assertEqual(banner_seen_at_call, [True, True])
+        self.assertIn("installer is paused", buf.getvalue())
+
     def test_dry_run_spawns_no_shell(self):
         with unittest.mock.patch.object(runner.subprocess, "run") as run:
             buf = io.StringIO()

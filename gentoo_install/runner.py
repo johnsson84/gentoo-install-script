@@ -228,6 +228,13 @@ def log_message(
     return RunResult(command=command, returncode=0, log_path=log_path, dry_run=dry_run)
 
 
+SHELL_BANNER = (
+    "=== Shell escape: the installer is paused ===",
+    "You are now in a real shell. The installer is not running.",
+    "Type 'exit' and press Enter to return to the installer.",
+)
+
+
 def run_shell(
     *,
     shell: str | None = None,
@@ -236,11 +243,17 @@ def run_shell(
 ) -> int:
     """Drop to a real ``$SHELL`` prompt with the TUI suspended; return its exit code.
 
-    In dry-run mode no shell is spawned (``--dry-run`` never executes a
-    command); a notice is printed instead and 0 is returned.
+    Before spawning the shell, a banner is printed telling the user the
+    installer is paused and to type ``exit`` to return -- this applies
+    to every shell escape. In dry-run mode no shell is spawned
+    (``--dry-run`` never executes a command); a notice is printed instead
+    and 0 is returned.
     """
     chosen = shell or os.environ.get("SHELL") or "/bin/sh"
     with _suspend_context(suspend):
+        for banner_line in SHELL_BANNER:
+            sys.stdout.write(banner_line + "\n")
+        sys.stdout.flush()
         if dry_run:
             sys.stdout.write("[dry-run] shell escape skipped (no shell spawned)\n")
             sys.stdout.flush()
@@ -260,6 +273,7 @@ def run_shell(
 __all__ = [
     "CaptureResult",
     "RunResult",
+    "SHELL_BANNER",
     "capture_command",
     "log_message",
     "log_path_for",
