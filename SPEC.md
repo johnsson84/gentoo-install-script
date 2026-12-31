@@ -166,12 +166,12 @@ implemented until the lead agrees.
     exit):
 
     ```
-       ______           __                   ____           __        ____  _____           _       __
-      / ____/__  ____  / /_____  ____       /  _/___  _____/ /_____ _/ / / / ___/__________(_)___  / /_
-     / / __/ _ \/ __ \/ __/ __ \/ __ \      / // __ \/ ___/ __/ __ `/ / /  \__ \/ ___/ ___/ / __ \/ __/
-     /_/ /  __/ / / / /_/ /_/ / /_/ /    _/ // / / (__  ) /_/ /_/ / / /  ___/ / /__/ /  / / /_/ / /_
-    \____/\___/_/ /_/\__/\____/\____/    /___/_/ /_/____/\__/\__,_/_/_/  /____/\___/_/  /_/ .___/\__/
-                                                                                     /_/
+       ______           __                 ____           __        ____   _____           _       __
+      / ____/__  ____  / /_____  ____     /  _/___  _____/ /_____ _/ / /  / ___/__________(_)___  / /_
+     / / __/ _ \/ __ \/ __/ __ \/ __ \    / // __ \/ ___/ __/ __ `/ / /   \__ \/ ___/ ___/ / __ \/ __/
+    / /_/ /  __/ / / / /_/ /_/ / /_/ /  _/ // / / (__  ) /_/ /_/ / / /   ___/ / /__/ /  / / /_/ / /_
+    \____/\___/_/ /_/\__/\____/\____/  /___/_/ /_/____/\__/\__,_/_/_/   /____/\___/_/  /_/ .___/\__/
+                                                                                         /_/
     ```
 
     ```
@@ -264,6 +264,11 @@ implemented until the lead agrees.
 - Manager final check: **passed** (2026-12-31) — 86 tests OK; dev
   artifacts (`.gentoo-install-state.json`, `logs/`) cleaned; no tracked
   docs edited by workers; no critical commands run.
+- Lead manual art tweaks (2026-12-31, commits `24eba70`, `42ae978`):
+  the lead adjusted `TITLE_ART` spacing himself (line 4 de-indented,
+  last line re-indented, inter-word gaps tightened; width now 98).
+  Manager synced the test's expected copy and this SPEC's art block to
+  his version — his art is the source of truth. 88 tests OK.
 - Fix round 1 (2026-12-31, lead-reported): the ASCII art was distorted
   because `_draw` centered each art line individually instead of drawing
   it as one block. Fixed to a single computed left edge (leading spaces
