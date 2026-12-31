@@ -151,7 +151,7 @@ implemented until the lead agrees.
 
 ## Round 2 — Navigation: go back through steps and redo them
 
-- Status: **proposed** (awaiting lead approval, 2026-12-31)
+- Status: **finalised** (2026-12-31) — coder starting.
 - Handbook section(s): none — navigation framework only.
 - Lead decisions (2026-12-31):
   - The wizard must let the user go back through steps and redo a step,
@@ -192,36 +192,47 @@ implemented until the lead agrees.
     plain text line when the terminal is too narrow). The separator is
     display-only: it is not a selectable menu item and navigation skips
     it, like the settings separator in the lead's other project.
-  - Still open (manager proposals, to confirm before coding):
-    1. Locking: only completed steps and the current/next step are
-       selectable; future steps stay locked until predecessors are done.
-       [Propose: yes.]
-    2. "Start over / reset progress" option (state only, with
-       confirmation)? [Propose: yes.]
-    3. Redoing an earlier step keeps later steps marked completed?
-       [Propose: yes for now; revisit with real handbook steps.]
+  - Locking (lead, 2026-12-31): only completed steps and the current/next
+    step are selectable. No going forward to a step that is not already
+    done — future steps stay locked until their predecessors are done.
+  - Going back (lead, 2026-12-31): within every step, going back to the
+    previous step is possible **with a confirmation**. Redoing an earlier
+    step keeps later steps marked completed (so you can go forward through
+    already-done steps again).
+  - Restarting the whole install (lead, 2026-12-31): exiting requires a
+    confirmation. On the first screen, when an install has been started
+    before (saved state exists), there is additionally a "Reset
+    completely" option — also with a confirmation. Reset clears saved
+    state only, never touches the target system. There is no reset
+    option mid-flow; you exit first, then reset on the first screen.
 - Goal: the start screen is the 9-step overview above; a user can jump
   back to any completed/current step and redo it, and continue forward
   again — including from the finish screen. Completed steps are visibly
   marked. All 9 steps exist as placeholders running no real commands yet.
-- Tasks (to be finalised once the open decisions above are confirmed):
+- Tasks:
   1. Replace the title art with the lead-supplied art verbatim; keep the
      width-adaptive fallback (width derived from the art).
   2. Welcome screen becomes the step overview: the 9 steps in order,
      completed/current/locked markers, then a `-------` separator
      (display-only), then Shell escape and Exit. Selecting a step jumps
-     to it (subject to the lock rule).
+     to it (subject to the lock rule: only completed + current/next).
   3. Create placeholder step modules for all 9 handbook steps (titles +
      descriptions from the handbook chapter names; running one runs no
      real commands, like the Round 1 demo step). Replace the single
      demo step.
-  4. Finish screen gains a "Back to steps" / review option.
-  5. Completed markers on step screens / info lines; Back keeps working
-     one step at a time as a shortcut.
-  6. Reset/start-over option with confirmation (if approved).
-  7. Tests: jump back and redo a completed step, lock rule, finish-screen
-     back, separator not selectable, reset clears state, art embedded
-     verbatim — all simulated, no root, no real commands.
+  4. Back from any step goes to the previous step **with a
+     confirmation** (Yes/No). Going forward is only possible to a step
+     that is already done, or by completing the current step.
+  5. Finish screen gains a "Back to steps" / review option.
+  6. Completed markers on step screens / info lines.
+  7. Exit requires a confirmation. On the first screen only, when saved
+     state shows an install has been started before, show a "Reset
+     completely" option (with a confirmation) that clears saved state
+     only. No reset option mid-flow.
+  8. Tests: jump back and redo a completed step, lock rule, finish-screen
+     back, separator not selectable, back/exit/reset confirmations
+     (confirm and decline), reset clears state, art embedded verbatim —
+     all simulated, no root, no real commands.
 - Safety / critical commands: **none**. Navigation only; the 9 placeholder
   steps run no real commands.
 - Acceptance criteria:
