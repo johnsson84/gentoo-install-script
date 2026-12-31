@@ -14,11 +14,11 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 2 (navigation: go back / redo steps) —
-  **done** (2026-12-31, committed and pushed to `dev`).
-- **Next step:** lead describes the first real handbook step (Round 3 —
-  likely "Configure the network"). Manager drafts it in `SPEC.md` for
-  approval before any worker is created.
+- **Current round:** Round 3 (Configure the network — DHCP + ping
+  checks) — drafted, awaiting lead approval.
+- **Next step:** lead confirms the open decisions in Round 3; then
+  manager delegates a coder, then a reviewer, then commits and pushes
+  `dev`.
 - **Releases:** none.
 
 ## Releases
@@ -274,6 +274,69 @@ implemented until the lead agrees.
   it as one block. Fixed to a single computed left edge (leading spaces
   preserved); plain-title fallback still centered. Re-review PASS;
   88 tests OK.
+
+---
+
+## Round 3 — Configure the network: DHCP check + ping check
+
+- Status: **proposed** (awaiting lead approval, 2026-12-31)
+- Handbook section(s): Handbook:AMD64/Installation/Networking
+  ("Automatic network configuration" / "Testing the network").
+- Lead decisions (2026-12-31):
+  - This step is **verification only**: a simple DHCP check and a ping
+    check that the network has started up correctly and works. No final
+    network configuration here — that comes later (probably under
+    "Installing tools").
+  - Open decisions (manager proposals in brackets):
+    1. DNS check: add `ping -c 3 gentoo.org` after the IP ping, and is
+       a DNS failure a step failure or only a warning? [Propose: check
+       it, but only the IP ping gates the step; DNS failure is reported
+       as a warning in the result/log, not a block.]
+    2. "DHCP check": prove DHCP specifically (e.g. via `nmcli` /
+       `dhcpcd` status), or accept IPv4 address + default route as
+       evidence that auto-configuration worked? [Propose: the latter —
+       the live media uses NetworkManager by default; the step reports
+       the interface, IP and gateway found.]
+    3. If no address/route is found, may the script try to fix it
+       (start `dhcpcd`, restart NetworkManager), or stay check-only and
+       send the user to the shell (e.g. `nmtui`) to fix it manually,
+       then retry? [Propose: check-only + shell escape + retry.]
+- Goal: replace the "Configure the network" placeholder with a real,
+  read-only check step. On success the user sees which interface got an
+  address and that the internet is reachable; on failure the result
+  screen shows what was missing and offers retry / back / shell.
+- Tasks (to be finalised once the open decisions are confirmed):
+  1. `steps/network.py`: real `NetworkStep` (replace the placeholder
+     for this step only; the other 8 stay placeholders).
+  2. Checks, in order, TUI suspended for the ping (real terminal):
+     `ip -brief addr` / `ip addr` (parse IPv4 addresses per interface),
+     `ip route` (default route present?), then `ping -c 3 -W 3 1.1.1.1`
+     (exit code gates the step), then the DNS ping if approved.
+     Pure parsing functions for the `ip` output, unit-tested against
+     fixture text.
+  3. No configuration: no `dhcpcd`/`nmcli`/`nmtui` invocation by the
+     script, no edits to `/etc` or any system file. The step description
+     / failure hint tells the user to fix manually in the shell
+     (check cable, `nmtui`) and then retry.
+  4. `--dry-run`: commands are printed/logged by the runner, never
+     executed (existing runner behaviour).
+  5. Tests: parsing fixtures (no address, address but no default route,
+     address + default route), ping success/failure, dry-run executes
+     nothing — all simulated/mocked. No test runs real `ip`/`ping`.
+- Safety / critical commands: `ip addr` / `ip route` are read-only;
+  `ping` sends outbound probe packets. Workers must **simulate** all of
+  them (mocked subprocess/runner) and never run real `ip`/`ping` during
+  development. Real verification is lead-only, on the install image.
+  No root-only or state-changing commands at all in this round.
+- Acceptance criteria:
+  - On the install image with a working DHCP connection, the step passes
+    and shows interface/IP/gateway.
+  - With the cable unplugged / no lease, the step fails cleanly with a
+    useful diagnostic, no crash, and retry/back/shell all work.
+  - Full test suite passes; no test touches the real network.
+- Implementation notes: _(pending)_
+- Review verdict: _(pending)_
+- Manager final check: _(pending)_
 
 ---
 
