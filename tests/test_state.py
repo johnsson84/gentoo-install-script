@@ -71,6 +71,27 @@ class TestStateRoundTrip(unittest.TestCase):
         self.assertEqual(s.completed, ["demo"])
 
 
+class TestProgressAndClear(unittest.TestCase):
+    def test_fresh_state_has_no_progress(self):
+        self.assertFalse(st.has_progress(st.State()))
+
+    def test_completed_or_moved_pointer_is_progress(self):
+        self.assertTrue(st.has_progress(st.State(completed=["a"])))
+        self.assertTrue(st.has_progress(st.State(current_index=1)))
+        self.assertTrue(st.has_progress(st.State(data={"k": "v"})))
+
+    def test_clear_state_file_removes_only_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            keep = Path(tmp) / "keep.txt"
+            st.save_state(st.State(completed=["a"]), path)
+            keep.write_text("keep me")
+            self.assertTrue(st.clear_state_file(path))
+            self.assertFalse(path.exists())
+            self.assertEqual(keep.read_text(), "keep me")
+            self.assertFalse(st.clear_state_file(path))  # already gone
+
+
 class TestDefaultPaths(unittest.TestCase):
     def test_explicit_paths_win(self):
         self.assertEqual(st.default_state_path("/tmp/x.json"), Path("/tmp/x.json"))

@@ -15,9 +15,10 @@ A new manager session should be able to pick up from this file alone.
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
 - **Current round:** Round 2 (navigation: go back / redo steps) —
-  drafted, awaiting lead approval.
-- **Next step:** lead approves/edits Round 2; then manager delegates a
-  coder, then a reviewer, then commits and pushes `dev`.
+  **done** (2026-12-31, committed and pushed to `dev`).
+- **Next step:** lead describes the first real handbook step (Round 3 —
+  likely "Configure the network"). Manager drafts it in `SPEC.md` for
+  approval before any worker is created.
 - **Releases:** none.
 
 ## Releases
@@ -151,7 +152,7 @@ implemented until the lead agrees.
 
 ## Round 2 — Navigation: go back through steps and redo them
 
-- Status: **finalised** (2026-12-31) — coder starting.
+- Status: **done** (2026-12-31)
 - Handbook section(s): none — navigation framework only.
 - Lead decisions (2026-12-31):
   - The wizard must let the user go back through steps and redo a step,
@@ -241,9 +242,28 @@ implemented until the lead agrees.
   - The overview shows which steps are done, which is current, and which
     are locked.
   - The full test suite passes; no test touches real system state.
-- Implementation notes: _(pending)_
-- Review verdict: _(pending)_
-- Manager final check: _(pending)_
+- Implementation notes: Lead art embedded verbatim (width derived from
+  it, 99 cols). First screen = 9-step overview with `[completed]` /
+  `[current]` (first uncompleted) / `[locked]` markers, `-------`
+  separator (display-only, non-selectable), Shell escape, Exit. Locking
+  is completion-prefix based (selectable iff completed or all
+  predecessors completed) — not pointer-based. Confirmations via a
+  single `_confirm()` helper (Yes/No, default No). Back from any step
+  (confirmed) goes to the previous step; back from the first step goes
+  to the overview. Exit always confirmed. "Reset completely" only on
+  the first overview visit when `state.has_progress()`, confirmed,
+  clears the state file only. Finish screen has "Back to steps".
+  9 placeholder steps (each only `runner.log_message`, no commands).
+  86 tests (was 60).
+- Review verdict: **PASS** (2026-12-31). Reviewer re-ran the suite and
+  probed locking, confirmations, reset and finish-screen back
+  independently. Minors noted: after reset, exit re-saves an empty
+  state file (harmless); unguarded `show_result` index (Round 1
+  carryover, unreachable); plain-text separator occupies a number in
+  the prompt range but is rejected on entry.
+- Manager final check: **passed** (2026-12-31) — 86 tests OK; dev
+  artifacts (`.gentoo-install-state.json`, `logs/`) cleaned; no tracked
+  docs edited by workers; no critical commands run.
 
 ---
 

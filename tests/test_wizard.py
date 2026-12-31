@@ -9,9 +9,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gentoo_install import runner, state as st  # noqa: E402
 from gentoo_install.runner import RunResult  # noqa: E402
-from gentoo_install.steps import DemoStep, build_default_steps  # noqa: E402
+from gentoo_install.steps import build_default_steps  # noqa: E402
 from gentoo_install.ui import MenuResult  # noqa: E402
-from gentoo_install.wizard import Step, StepContext, Wizard  # noqa: E402
+from gentoo_install.wizard import SEPARATOR, Step, StepContext, Wizard  # noqa: E402
+
+YES = MenuResult("select", 0)
+NO = MenuResult("select", 1)
 
 
 class StubStep(Step):
@@ -34,6 +37,7 @@ class ScriptedUI:
     def __init__(self, menus, results=()):
         self._menus = list(menus)
         self._results = list(results)
+        # Each entry: (plain_title, items, info_lines, non_selectable, selected)
         self.menu_titles = []
         self.result_calls = []
         self.suspends = 0
@@ -44,7 +48,10 @@ class ScriptedUI:
         yield
 
     def show_menu(self, art_lines, plain_title, items, **kwargs):
-        self.menu_titles.append((plain_title, list(items), list(kwargs.get("info_lines", ()))))
+        self.menu_titles.append((
+            plain_title, list(items), list(kwargs.get("info_lines", ())),
+            tuple(kwargs.get("non_selectable", ())), kwargs.get("selected", 0),
+        ))
         return self._menus.pop(0)
 
     def show_result(self, result):
@@ -58,6 +65,14 @@ class ScriptedUI:
 def make_wizard(steps, ui, tmp):
     return Wizard(steps, ui, state_path=Path(tmp) / "state.json",
                   log_dir=Path(tmp) / "logs", dry_run=True)
+
+
+def seeded_wizard(steps, ui, tmp, *, current_index=0, completed=(), data=None):
+    state_path = Path(tmp) / "state.json"
+    st.save_state(st.State(current_index=current_index, completed=list(completed),
+                           data=data or {}), state_path)
+    return Wizard(steps, ui, state_path=state_path, log_dir=Path(tmp) / "logs",
+                  dry_run=True)
 
 
 class TestNavigation(unittest.TestCase):
@@ -91,179 +106,385 @@ class TestNavigation(unittest.TestCase):
                        state_path=state_path, log_dir=Path(tmp) / "logs")
             self.assertEqual(w.current_index, 1)
 
+    def test_lock_rule_only_current_and_completed_selectable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = make_wizard([StubStep("a"), StubStep("b"), StubStep("c")],
+                            ScriptedUI([]), tmp)
+            self.assertTrue(w.is_selectable(0))
+            self.assertFalse(w.is_selectable(1))
+            self.assertFalse(w.is_selectable(2))
+            self.assertFalse(w.jump_to(1))  # future, not done
+            self.assertFalse(w.jump_to(2))
+            self.assertEqual(w.current_index, 0)
+            w.advance()  # moving the pointer alone must NOT unlock b
+            self.assertFalse(w.is_selectable(1))
+            st.mark_completed(w.state, "a")  # completing a unlocks b only
+            self.assertTrue(w.is_selectable(1))
+            self.assertFalse(w.is_selectable(2))
+            self.assertFalse(w.jump_to(2))
+
+    def test_completed_step_beyond_current_is_selectable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = seeded_wizard([StubStep("a"), StubStep("b"), StubStep("c")],
+                              ScriptedUI([]), tmp, current_index=0, completed=["b"])
+            self.assertTrue(w.is_selectable(1))   # already done
+            self.assertTrue(w.jump_to(1))
+            self.assertEqual(w.current_index, 1)
+            self.assertFalse(w.jump_to(2))       # still locked
+
+    def test_jump_to_out_of_range_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = make_wizard([StubStep("a")], ScriptedUI([]), tmp)
+            self.assertFalse(w.jump_to(5))
+            self.assertFalse(w.jump_to(-1))
+
+    def test_redo_jump_keeps_later_steps_completed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = seeded_wizard([StubStep("a"), StubStep("b"), StubStep("c")],
+                              ScriptedUI([]), tmp, current_index=2,
+                              completed=["a", "b"])
+            self.assertTrue(w.jump_to(0))
+            self.assertEqual(w.state.completed, ["a", "b"])
+
+    def test_started_before_requires_progress_not_just_a_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "state.json"
+            st.save_state(st.State(), state_path)  # empty file, no progress
+            w = Wizard([StubStep("a")], ScriptedUI([]), state_path=state_path,
+                       log_dir=Path(tmp) / "logs")
+            self.assertFalse(w.has_started_before())
+
+    def test_reset_state_clears_only_the_state_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "state.json"
+            w = seeded_wizard([StubStep("a")], ScriptedUI([]), tmp,
+                              current_index=0, completed=["a"])
+            self.assertTrue(w.has_started_before())
+            w._reset_state()
+            self.assertFalse(state_path.exists())
+            self.assertEqual(w.state.completed, [])
+            self.assertEqual(w.current_index, 0)
+            self.assertFalse(w.has_started_before())
+
+
+class TestOverview(unittest.TestCase):
+    def test_overview_items_order_markers_separator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = make_wizard([StubStep("a"), StubStep("b"), StubStep("c")],
+                            ScriptedUI([]), tmp)
+            items, non_selectable = w._overview_items(show_reset=False)
+            self.assertEqual(items, ["[current] Step a", "[locked] Step b",
+                                     "[locked] Step c", SEPARATOR,
+                                     "Shell escape", "Exit"])
+            self.assertEqual(non_selectable, (1, 2, 3))
+
+    def test_overview_markers_after_completion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = seeded_wizard([StubStep("a"), StubStep("b"), StubStep("c")],
+                              ScriptedUI([]), tmp, current_index=1, completed=["a"])
+            items, non_selectable = w._overview_items(show_reset=False)
+            self.assertEqual(items[:3], ["[completed] Step a", "[current] Step b",
+                                         "[locked] Step c"])
+            self.assertEqual(non_selectable, (2, 3))
+
+    def test_overview_locked_index_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("select", 2), MenuResult("select", 0)])
+            w = make_wizard([StubStep("a"), StubStep("b"), StubStep("c")], ui, tmp)
+            self.assertEqual(w._overview(show_reset=False), 0)
+            self.assertEqual(len(ui.menu_titles), 2)  # re-shown after locked pick
+            self.assertEqual(ui.menu_titles[0][3], (1, 2, 3))
+
+    def test_overview_separator_index_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("select", 3), MenuResult("select", 0)])
+            w = make_wizard([StubStep("a"), StubStep("b"), StubStep("c")], ui, tmp)
+            self.assertEqual(w._overview(show_reset=False), 0)
+            self.assertEqual(len(ui.menu_titles), 2)
+
+    def test_overview_exit_confirmation_declined_then_confirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Exit is index 5 for 3 steps (no reset); confirmation is Yes/No.
+            ui = ScriptedUI([MenuResult("select", 5), NO,
+                             MenuResult("select", 5), YES])
+            w = make_wizard([StubStep("a"), StubStep("b"), StubStep("c")], ui, tmp)
+            self.assertIsNone(w._overview(show_reset=False))
+            self.assertEqual(ui.menu_titles[1][1], ["Yes", "No"])
+            self.assertEqual(ui.menu_titles[3][1], ["Yes", "No"])
+
+    def test_overview_quit_kind_requires_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("quit"), YES])
+            w = make_wizard([StubStep("a")], ui, tmp)
+            self.assertIsNone(w._overview(show_reset=False))
+
+    def test_reset_not_shown_without_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("quit"), YES])
+            self.assertEqual(make_wizard([StubStep("a")], ui, tmp).run(), 0)
+            self.assertNotIn("Reset completely", ui.menu_titles[0][1])
+
+    def test_reset_shown_on_first_screen_with_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("quit"), YES])
+            w = seeded_wizard([StubStep("a"), StubStep("b")], ui, tmp,
+                              current_index=1, completed=["a"])
+            self.assertEqual(w.run(), 0)
+            self.assertIn("Reset completely", ui.menu_titles[0][1])
+            self.assertEqual(ui.menu_titles[0][1][-1], "Reset completely")
+
+    def test_reset_declined_keeps_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 3 steps: reset is index 6.
+            ui = ScriptedUI([MenuResult("select", 6), NO,
+                             MenuResult("quit"), YES])
+            w = seeded_wizard([StubStep("a"), StubStep("b"), StubStep("c")],
+                              ui, tmp, current_index=1, completed=["a"])
+            self.assertEqual(w.run(), 0)
+            self.assertEqual(st.load_state(Path(tmp) / "state.json").completed, ["a"])
+
+    def test_reset_confirmed_clears_state_and_hides_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("select", 6), YES,   # reset: confirm
+                             MenuResult("quit"), YES])       # next overview: exit
+            w = seeded_wizard([StubStep("a"), StubStep("b"), StubStep("c")],
+                              ui, tmp, current_index=1, completed=["a"])
+            self.assertEqual(w.run(), 0)
+            self.assertNotIn("Reset completely", ui.menu_titles[2][1])
+            saved = st.load_state(Path(tmp) / "state.json")
+            self.assertEqual(saved.completed, [])
+            self.assertEqual(saved.current_index, 0)
+
+    def test_overview_shell_escape_by_index_then_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("select", 3),  # Shell escape (2 steps)
+                             MenuResult("select", 0)])
+            w = make_wizard([StubStep("a"), StubStep("b")], ui, tmp)
+            with unittest.mock.patch.object(runner, "run_shell", return_value=0) as shell:
+                self.assertEqual(w._overview(show_reset=False), 0)
+            shell.assert_called_once()
+
+    def test_overview_resume_shows_current_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("quit"), YES])
+            w = seeded_wizard([StubStep("a"), StubStep("b")], ui, tmp,
+                              current_index=1, completed=["a"])
+            w.run()
+            self.assertEqual(ui.menu_titles[0][1][:2],
+                             ["[completed] Step a", "[current] Step b"])
+
 
 class TestWizardFlow(unittest.TestCase):
-    def test_full_flow_welcome_demo_result_finish(self):
+    def test_full_flow_two_steps_finish_exit_confirmed(self):
         with tempfile.TemporaryDirectory() as tmp:
             ui = ScriptedUI(
-                menus=[MenuResult("select", 0),   # welcome: start
-                       MenuResult("select", 0),   # demo step: run
-                       MenuResult("select", 0)],  # finish: exit
+                menus=[MenuResult("select", 0),  # overview: step a
+                       MenuResult("select", 0),  # a: run
+                       MenuResult("select", 0),  # b: run
+                       MenuResult("select", 2),  # finish: Exit
+                       YES],                      # exit confirmation
+                results=["continue", "continue"],
+            )
+            a, b = StubStep("a"), StubStep("b")
+            self.assertEqual(make_wizard([a, b], ui, tmp).run(), 0)
+            self.assertEqual((a.runs, b.runs), (1, 1))
+            self.assertEqual(st.load_state(Path(tmp) / "state.json").completed,
+                             ["a", "b"])
+
+    def test_finish_back_to_steps_then_redo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview: a
+                       MenuResult("select", 0),  # a: run
+                       MenuResult("select", 0),  # b: run
+                       MenuResult("select", 0),  # finish: Back to steps
+                       MenuResult("select", 0),  # overview: redo a
+                       MenuResult("select", 0),  # a: run again
+                       MenuResult("select", 0),  # b: run again
+                       MenuResult("select", 2),  # finish: Exit
+                       YES],
+                results=["continue"] * 4,
+            )
+            a, b = StubStep("a"), StubStep("b")
+            self.assertEqual(make_wizard([a, b], ui, tmp).run(), 0)
+            self.assertEqual((a.runs, b.runs), (2, 2))
+            self.assertEqual(st.load_state(Path(tmp) / "state.json").completed,
+                             ["a", "b"])
+
+    def test_step_back_confirmation_declined_stays_then_confirmed_goes_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview: a
+                       MenuResult("select", 0),  # a: run
+                       MenuResult("select", 2),  # b: Back
+                       NO,                        # decline: stay on b
+                       MenuResult("select", 2),  # b: Back again
+                       YES,                       # confirm: go to a
+                       MenuResult("select", 3),  # a: Exit
+                       YES],
                 results=["continue"],
             )
-            demo = DemoStep()
-            w = Wizard([demo], ui, state_path=Path(tmp) / "state.json",
-                       log_dir=Path(tmp) / "logs", dry_run=True)
+            a, b = StubStep("a"), StubStep("b")
+            w = make_wizard([a, b], ui, tmp)
             self.assertEqual(w.run(), 0)
-            self.assertEqual(len(ui.result_calls), 1)
-            self.assertEqual(ui.result_calls[0].returncode, 0)
-            self.assertTrue(ui.result_calls[0].log_path.exists())
-            self.assertIn("demo step", ui.result_calls[0].log_path.read_text())
-            saved = st.load_state(Path(tmp) / "state.json")
-            self.assertEqual(saved.completed, ["demo"])
+            self.assertEqual((a.runs, b.runs), (1, 0))
+            self.assertEqual(w.current_index, 0)
 
-    def test_shell_escape_returns_to_same_step(self):
+    def test_step_back_kind_requires_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
             ui = ScriptedUI(
-                menus=[MenuResult("select", 0),   # welcome
-                       MenuResult("shell"),       # demo step: shell escape
-                       MenuResult("select", 0),   # demo step: run
-                       MenuResult("select", 0)],  # finish
-                results=["continue"],
-            )
-            w = make_wizard([StubStep("demo")], ui, tmp)
-            with unittest.mock.patch.object(runner, "run_shell", return_value=0) as shell:
-                self.assertEqual(w.run(), 0)
-            shell.assert_called_once()
-            # Welcome + step (shell) + step (run) + finish.
-            self.assertEqual(len(ui.menu_titles), 4)
-
-    def test_back_from_second_step_returns_to_first(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ui = ScriptedUI(
-                menus=[MenuResult("select", 0),  # welcome
-                       MenuResult("select", 0),  # step a: run
-                       MenuResult("back"),       # step b: back -> step a
-                       MenuResult("quit")],      # step a: quit
+                menus=[MenuResult("select", 0),  # overview: a
+                       MenuResult("select", 0),  # a: run
+                       MenuResult("back"),       # b: back key
+                       YES,                      # confirm -> a
+                       MenuResult("quit"),       # a: quit key
+                       YES],                     # confirm exit
                 results=["continue"],
             )
             w = make_wizard([StubStep("a"), StubStep("b")], ui, tmp)
             self.assertEqual(w.run(), 0)
             self.assertEqual(w.current_index, 0)
 
-    def test_failed_step_offers_retry(self):
+    def test_back_from_first_step_goes_to_overview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview: a
+                       MenuResult("select", 2),  # a: Back
+                       YES,                      # confirm -> overview
+                       MenuResult("select", 0),  # overview: a again
+                       MenuResult("select", 0),  # a: run
+                       MenuResult("select", 0),  # b: run
+                       MenuResult("select", 2),  # finish: Exit
+                       YES],
+                results=["continue", "continue"],
+            )
+            self.assertEqual(make_wizard([StubStep("a"), StubStep("b")], ui, tmp).run(), 0)
+            self.assertEqual(len(ui.menu_titles), 8)
+
+    def test_result_back_confirmation_declined_reshows_result_then_confirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview: a
+                       MenuResult("select", 0),  # a: run
+                       NO,                       # result Back declined
+                       YES,                      # result Back confirmed -> overview
+                       MenuResult("select", 4),  # overview: Exit (2 steps)
+                       YES],
+                results=["back", "back"],
+            )
+            w = make_wizard([StubStep("a"), StubStep("b")], ui, tmp)
+            self.assertEqual(w.run(), 0)
+            self.assertEqual(len(ui.result_calls), 2)
+            self.assertEqual(w.current_index, 0)
+
+    def test_result_quit_confirmation_declined_then_confirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0), MenuResult("select", 0),
+                       NO, YES],
+                results=["quit", "quit"],
+            )
+            a = StubStep("a")
+            self.assertEqual(make_wizard([a], ui, tmp).run(), 0)
+            self.assertEqual(a.runs, 1)
+
+    def test_step_exit_confirmation_declined_then_confirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview: a
+                       MenuResult("select", 3),  # a: Exit
+                       NO,                       # decline: stay
+                       MenuResult("select", 3),  # a: Exit again
+                       YES],
+            )
+            a = StubStep("a")
+            self.assertEqual(make_wizard([a], ui, tmp).run(), 0)
+            self.assertEqual(a.runs, 0)
+
+    def test_shell_escape_returns_to_same_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview: a
+                       MenuResult("shell"),      # a: shell escape
+                       MenuResult("select", 0),  # a: run
+                       MenuResult("select", 0),  # b: run
+                       MenuResult("select", 2),  # finish: Exit
+                       YES],
+                results=["continue", "continue"],
+            )
+            with unittest.mock.patch.object(runner, "run_shell", return_value=0) as shell:
+                self.assertEqual(make_wizard([StubStep("a"), StubStep("b")], ui, tmp).run(), 0)
+            shell.assert_called_once()
+
+    def test_failed_step_offers_retry_and_is_not_completed(self):
         with tempfile.TemporaryDirectory() as tmp:
             step = StubStep("flaky", returncode=3)
             ui = ScriptedUI(
-                menus=[MenuResult("select", 0),  # welcome
+                menus=[MenuResult("select", 0),  # overview
                        MenuResult("select", 0),  # run (fails)
-                       MenuResult("select", 0)],  # run again (fails again)
-                results=["retry", "quit"],  # second result screen: quit
+                       MenuResult("select", 0),  # run again (fails)
+                       NO,                       # result Quit declined
+                       YES],                     # result Quit confirmed
+                results=["retry", "quit", "quit"],  # 2nd quit re-shown after decline
             )
             w = make_wizard([step], ui, tmp)
             self.assertEqual(w.run(), 0)
             self.assertEqual(step.runs, 2)
             self.assertEqual(st.load_state(Path(tmp) / "state.json").completed, [])
 
-    def test_welcome_select_shell_by_index_then_start(self):
+    def test_jump_back_and_redo_keeps_later_steps_completed(self):
         with tempfile.TemporaryDirectory() as tmp:
-            step = StubStep("a")
             ui = ScriptedUI(
-                menus=[MenuResult("select", 1),  # welcome: Shell escape (by number)
-                       MenuResult("select", 0),  # welcome: start
-                       MenuResult("select", 0),  # step a: run
-                       MenuResult("select", 0)],  # finish: exit
-                results=["continue"],
+                menus=[MenuResult("select", 0),  # overview: redo a
+                       MenuResult("select", 0),  # a: run
+                       MenuResult("select", 0),  # b: run
+                       MenuResult("select", 3),  # c: Exit
+                       YES],
+                results=["continue", "continue"],
             )
-            with unittest.mock.patch.object(runner, "run_shell", return_value=0) as shell:
-                self.assertEqual(make_wizard([step], ui, tmp).run(), 0)
-            shell.assert_called_once()
-            self.assertEqual(step.runs, 1)
-
-    def test_welcome_select_quit_by_index(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            step = StubStep("a")
-            ui = ScriptedUI(menus=[MenuResult("select", 2)])  # welcome: Quit (by number)
-            self.assertEqual(make_wizard([step], ui, tmp).run(), 0)
-            self.assertEqual(step.runs, 0)
-            self.assertEqual(len(ui.menu_titles), 1)
-
-    def test_step_screen_select_shell_by_index_then_run(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            step = StubStep("a")
-            ui = ScriptedUI(
-                menus=[MenuResult("select", 0),  # welcome: start
-                       MenuResult("select", 1),  # step a: Shell escape (by number)
-                       MenuResult("select", 0),  # step a: run
-                       MenuResult("select", 0)],  # finish: exit
-                results=["continue"],
-            )
-            with unittest.mock.patch.object(runner, "run_shell", return_value=0) as shell:
-                self.assertEqual(make_wizard([step], ui, tmp).run(), 0)
-            shell.assert_called_once()
-            self.assertEqual(step.runs, 1)
-
-    def test_step_screen_select_back_by_index_from_second_step(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            a, b = StubStep("a"), StubStep("b")
-            ui = ScriptedUI(
-                menus=[MenuResult("select", 0),  # welcome: start
-                       MenuResult("select", 0),  # step a: run
-                       MenuResult("select", 2),  # step b: Back (by number)
-                       MenuResult("select", 3)],  # step a: Quit (by number)
-                results=["continue"],
-            )
-            w = make_wizard([a, b], ui, tmp)
+            a, b, c = StubStep("a"), StubStep("b"), StubStep("c")
+            w = seeded_wizard([a, b, c], ui, tmp, current_index=1, completed=["a", "b"])
             self.assertEqual(w.run(), 0)
-            self.assertEqual(a.runs, 1)
-            self.assertEqual(b.runs, 0)
-            self.assertEqual(w.current_index, 0)
+            self.assertEqual((a.runs, b.runs, c.runs), (1, 1, 0))
+            self.assertEqual(st.load_state(Path(tmp) / "state.json").completed, ["a", "b"])
 
-    def test_step_screen_select_quit_by_index(self):
+    def test_step_screen_shows_completed_status(self):
         with tempfile.TemporaryDirectory() as tmp:
-            step = StubStep("a")
-            ui = ScriptedUI(
-                menus=[MenuResult("select", 0),  # welcome: start
-                       MenuResult("select", 3)],  # step a: Quit (by number)
-            )
-            self.assertEqual(make_wizard([step], ui, tmp).run(), 0)
-            self.assertEqual(step.runs, 0)
-            self.assertEqual(ui.result_calls, [])
-
-    def test_finish_select_shell_by_index_then_exit(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            step = StubStep("a")
-            ui = ScriptedUI(
-                menus=[MenuResult("select", 0),  # welcome: start
-                       MenuResult("select", 0),  # step a: run
-                       MenuResult("select", 1),  # finish: Shell escape (by number)
-                       MenuResult("select", 0)],  # finish: Exit
-                results=["continue"],
-            )
-            with unittest.mock.patch.object(runner, "run_shell", return_value=0) as shell:
-                self.assertEqual(make_wizard([step], ui, tmp).run(), 0)
-            shell.assert_called_once()
-            self.assertEqual(step.runs, 1)
-
-    def test_quit_at_welcome_exits(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ui = ScriptedUI(menus=[MenuResult("quit")])
-            self.assertEqual(make_wizard([StubStep("a")], ui, tmp).run(), 0)
-
-    def test_resumed_welcome_shows_continue(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            state_path = Path(tmp) / "state.json"
-            st.save_state(st.State(current_index=1, completed=["a"]), state_path)
-            ui = ScriptedUI(menus=[MenuResult("quit")])
-            w = Wizard([StubStep("a"), StubStep("b")], ui,
-                       state_path=state_path, log_dir=Path(tmp) / "logs")
-            w.run()
-            self.assertIn("Continue installation", ui.menu_titles[0][1])
+            ui = ScriptedUI([MenuResult("quit"), YES])
+            w = seeded_wizard([StubStep("a")], ui, tmp, current_index=0, completed=["a"])
+            # Jump straight to the step screen via the overview path is
+            # awkward to script; check the marker helper + info via _step_screen.
+            ui2 = ScriptedUI([MenuResult("select", 3), YES])  # Exit, confirm
+            w.ui = ui2
+            self.assertEqual(w._step_screen(w.steps[0]), "quit")
+            self.assertTrue(any("[completed]" in line for line in ui2.menu_titles[0][2]))
 
 
 class TestDefaultSteps(unittest.TestCase):
-    def test_demo_step_executes_nothing_and_writes_marker(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            demo = DemoStep()
-            ctx = StepContext(dry_run=True, log_dir=Path(tmp), suspended=contextlib.nullcontext)
-            result = demo.run(ctx)
-            self.assertEqual(result.returncode, 0)
-            self.assertTrue(result.dry_run)
-            self.assertIn("demo step", result.log_path.read_text())
-
-    def test_build_default_steps_is_ordered(self):
+    def test_build_default_steps_order_and_titles(self):
         steps = build_default_steps()
-        self.assertEqual([s.id for s in steps], ["demo"])
+        self.assertEqual([s.id for s in steps],
+                         ["network", "disks", "stage_file", "base_system",
+                          "kernel", "system", "tools", "bootloader", "finalizing"])
+        self.assertEqual([s.title for s in steps],
+                         ["Configure the network", "Preparing the disks",
+                          "The stage file", "Installing base system",
+                          "Configuring the kernel", "Configuring the system",
+                          "Installing tools", "Configuring the bootloader",
+                          "Finalizing"])
+
+    def test_all_placeholder_steps_run_no_commands_and_write_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for step in build_default_steps():
+                with self.subTest(step=step.id):
+                    ctx = StepContext(dry_run=True, log_dir=Path(tmp),
+                                      suspended=contextlib.nullcontext)
+                    result = step.run(ctx)
+                    self.assertEqual(result.returncode, 0)
+                    self.assertTrue(result.dry_run)
+                    self.assertIn(step.title, result.log_path.read_text())
+                    self.assertIn("no commands executed", result.log_path.read_text())
+                    self.assertIn(step.id, result.log_path.name)
 
 
 if __name__ == "__main__":

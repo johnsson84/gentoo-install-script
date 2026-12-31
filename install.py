@@ -27,7 +27,7 @@ from gentoo_install.wizard import Wizard  # noqa: E402
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="install.py",
-        description="Interactive Gentoo (AMD64) installer. Round 1: skeleton only.",
+        description="Interactive Gentoo (AMD64) installer. Round 2: navigation only; steps are placeholders.",
     )
     parser.add_argument("--dry-run", action="store_true",
                         help="print commands instead of executing them")

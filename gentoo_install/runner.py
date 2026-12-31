@@ -130,23 +130,26 @@ def log_message(
     *,
     log_dir: str | Path,
     dry_run: bool = False,
+    command: list[str] | tuple[str, ...] | None = None,
 ) -> RunResult:
     """Record ``message`` in a fresh log file and return a success result.
 
-    Used by steps that intentionally execute no real command (the Round 1
-    demo step). In dry-run mode the message is also printed, prefixed with
+    Used by placeholder steps that intentionally execute no real command.
+    ``command`` only labels the log file/header (e.g. the step id); nothing
+    is executed. In dry-run mode the message is also printed, prefixed with
     ``[dry-run]``.
     """
-    log_path = log_path_for(log_dir, ["demo"])
+    command = list(command) if command else ["placeholder"]
+    log_path = log_path_for(log_dir, command)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w", encoding="utf-8", errors="replace") as log:
-        _write_header(log, command=["demo"], dry_run=dry_run)
+        _write_header(log, command=command, dry_run=dry_run)
         log.write(message.rstrip("\n") + "\n")
         log.flush()
     if dry_run:
         sys.stdout.write(f"[dry-run] {message.rstrip()}\n")
         sys.stdout.flush()
-    return RunResult(command=["demo"], returncode=0, log_path=log_path, dry_run=dry_run)
+    return RunResult(command=command, returncode=0, log_path=log_path, dry_run=dry_run)
 
 
 def run_shell(

@@ -29,11 +29,12 @@ except ImportError:  # pragma: no cover - exercised via --plain / tests
     curses = None  # type: ignore[assignment]
 
 TITLE_ART: tuple[str, ...] = (
-    "  ____        _   __  ___",
-    " / ___| ___  | | / / / _ \\",
-    "| |   / _ \\ | |/ / | | | |",
-    "| |__| (_) ||   <  | |_| |",
-    " \\____\\___/ |_|\\_\\  \\___/",
+    r"   ______           __                   ____           __        ____  _____           _       __",
+    r"  / ____/__  ____  / /_____  ____       /  _/___  _____/ /_____ _/ / / / ___/__________(_)___  / /_",
+    r" / / __/ _ \/ __ \/ __/ __ \/ __ \      / // __ \/ ___/ __/ __ `/ / /  \__ \/ ___/ ___/ / __ \/ __/",
+    r" /_/ /  __/ / / / /_/ /_/ / /_/ /    _/ // / / (__  ) /_/ /_/ / / /  ___/ / /__/ /  / / /_/ / /_",
+    r"\____/\___/_/ /_/\__/\____/\____/    /___/_/ /_/____/\__/\__,_/_/_/  /____/\___/_/  /_/ .___/\__/",
+    r"                                                                                 /_/",
 )
 PLAIN_TITLE = "Gentoo Installer"
 FOOTER_HINT = "↑/↓ or j/k: select  •  Enter: confirm  •  s: shell  •  q: quit  •  b: back"
@@ -51,6 +52,38 @@ class MenuResult:
 def art_width(art_lines: tuple[str, ...] | list[str]) -> int:
     """Width the ASCII art needs: length of its longest line."""
     return max((len(line) for line in art_lines), default=0)
+
+
+def selectable_indices(count: int, non_selectable: tuple[int, ...] | list[int] = ()) -> list[int]:
+    """Indices in ``range(count)`` that may be selected (all but ``non_selectable``)."""
+    blocked = set(non_selectable)
+    return [i for i in range(max(0, count)) if i not in blocked]
+
+
+def snap_selection(selected: int, count: int, non_selectable: tuple[int, ...] | list[int] = ()) -> int:
+    """Clamp ``selected`` into range and snap it to a selectable index (wrapping)."""
+    if count <= 0:
+        return 0
+    selectable = selectable_indices(count, non_selectable)
+    if not selectable:
+        return max(0, min(selected, count - 1))
+    clamped = max(0, min(selected, count - 1))
+    if clamped in selectable:
+        return clamped
+    for candidate in selectable:
+        if candidate > clamped:
+            return candidate
+    return selectable[0]
+
+
+def move_selection(current: int, delta: int, count: int, non_selectable: tuple[int, ...] | list[int] = ()) -> int:
+    """Move one selectable step from ``current`` (wrapping), skipping non-selectable entries."""
+    selectable = selectable_indices(count, non_selectable)
+    if not selectable:
+        return snap_selection(current, count, non_selectable)
+    if current not in selectable:
+        return snap_selection(current, count, non_selectable)
+    return selectable[(selectable.index(current) + delta) % len(selectable)]
 
 
 def title_lines_for_width(
@@ -132,6 +165,7 @@ class BaseUI:
         info_lines: tuple[str, ...] | list[str] = (),
         selected: int = 0,
         footer: str = FOOTER_HINT,
+        non_selectable: tuple[int, ...] | list[int] = (),
     ) -> MenuResult:
         raise NotImplementedError
 
@@ -212,6 +246,7 @@ class CursesUI(BaseUI):
         selected,
         info_lines,
         footer,
+        non_selectable=(),
     ) -> None:
         stdscr = self._stdscr
         rows, cols = stdscr.getmaxyx()
@@ -228,8 +263,14 @@ class CursesUI(BaseUI):
                          curses.A_BOLD if not use_art else 0)
         box_top = y
         self._addstr(box_top, x, "=" * width)
+        blocked = set(non_selectable)
         for i, item in enumerate(items):
-            attr = curses.A_REVERSE | curses.A_BOLD if i == selected else 0
+            if i in blocked:
+                attr = curses.A_DIM
+            elif i == selected:
+                attr = curses.A_REVERSE | curses.A_BOLD
+            else:
+                attr = 0
             inner = f"  {item}  "
             inner_width = max(0, width - 2)
             inner = inner[:inner_width].ljust(inner_width)
@@ -243,13 +284,14 @@ class CursesUI(BaseUI):
         stdscr.refresh()
 
     def show_menu(self, art_lines, plain_title, items, *, info_lines=(),
-                  selected=0, footer=FOOTER_HINT) -> MenuResult:
+                  selected=0, footer=FOOTER_HINT, non_selectable=()) -> MenuResult:
         if not items:
             return MenuResult(kind="back")
-        selected = max(0, min(selected, len(items) - 1))
+        blocked = set(non_selectable)
+        selected = snap_selection(selected, len(items), blocked)
         while True:
             try:
-                self._draw(art_lines, plain_title, items, selected, list(info_lines), footer)
+                self._draw(art_lines, plain_title, items, selected, list(info_lines), footer, blocked)
             except curses.error:
                 self._stdscr.erase()
                 self._addstr(0, 0, "Terminal too small.")
@@ -261,10 +303,12 @@ class CursesUI(BaseUI):
             except KeyboardInterrupt:
                 return MenuResult(kind="quit")
             if key in (curses.KEY_UP, ord("k")):
-                selected = (selected - 1) % len(items)
+                selected = move_selection(selected, -1, len(items), blocked)
             elif key in (curses.KEY_DOWN, ord("j")):
-                selected = (selected + 1) % len(items)
+                selected = move_selection(selected, 1, len(items), blocked)
             elif key in (curses.KEY_ENTER, ord("\n"), ord("\r")):
+                if selected in blocked:
+                    continue
                 return MenuResult(kind="select", index=selected)
             elif key in (ord("q"), ord("Q")):
                 return MenuResult(kind="quit")
@@ -302,9 +346,11 @@ class PlainTextUI(BaseUI):
         yield
 
     def show_menu(self, art_lines, plain_title, items, *, info_lines=(),
-                  selected=0, footer=PLAIN_FOOTER_HINT) -> MenuResult:
+                  selected=0, footer=PLAIN_FOOTER_HINT, non_selectable=()) -> MenuResult:
         if not items:
             return MenuResult(kind="back")
+        blocked = set(non_selectable)
+        selected = snap_selection(selected, len(items), blocked)
         _, cols = self._size_func()
         title = title_lines_for_width(art_lines, plain_title, cols)
         width = max(len(i) + 6 for i in items) + 2
@@ -314,8 +360,12 @@ class PlainTextUI(BaseUI):
             self._print()
             self._print("=" * width)
             for i, item in enumerate(items):
-                marker = ">" if i == selected else " "
-                self._print(f"| {marker} {i + 1}. {item} {'<' if i == selected else ' '} |")
+                if i in blocked:
+                    # Display-only / locked: no number, so it cannot be picked.
+                    self._print(f"|     {item}     |")
+                else:
+                    marker = ">" if i == selected else " "
+                    self._print(f"| {marker} {i + 1}. {item} {'<' if i == selected else ' '} |")
             self._print("=" * width)
             for line in info_lines:
                 self._print(line)
@@ -340,6 +390,9 @@ class PlainTextUI(BaseUI):
                 self._print("Please enter a number, s, q, or b.")
                 continue
             if 1 <= number <= len(items):
+                if number - 1 in blocked:
+                    self._print("That entry is not selectable.")
+                    continue
                 return MenuResult(kind="select", index=number - 1)
             self._print(f"Out of range: choose 1-{len(items)}.")
 
@@ -367,6 +420,9 @@ __all__ = [
     "build_ui",
     "compute_box_geometry",
     "result_info_lines",
+    "move_selection",
     "result_items",
+    "selectable_indices",
+    "snap_selection",
     "title_lines_for_width",
 ]

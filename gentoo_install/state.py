@@ -136,6 +136,29 @@ def save_state(state: State, path: str | Path) -> None:
     os.replace(tmp, target)
 
 
+def has_progress(state: State) -> bool:
+    """True when ``state`` records that an install has actually been started.
+
+    A state file's mere existence is not enough: quitting at the overview
+    saves a fresh (empty) state. Progress means a step was completed, the
+    current step moved past the first one, or step data was recorded.
+    """
+    return bool(state.completed) or state.current_index > 0 or bool(state.data)
+
+
+def clear_state_file(path: str | Path) -> bool:
+    """Delete the saved state file only; return True if one was removed.
+
+    Reset deliberately never touches the target system or logs -- it only
+    removes this JSON file so the next run starts fresh.
+    """
+    try:
+        Path(path).unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def mark_completed(state: State, step_id: str) -> None:
     if step_id not in state.completed:
         state.completed.append(step_id)

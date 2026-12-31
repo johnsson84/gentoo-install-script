@@ -8,6 +8,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gentoo_install import ui  # noqa: E402
 from gentoo_install.runner import RunResult  # noqa: E402
 
+EXPECTED_TITLE_ART: tuple[str, ...] = (
+    r"   ______           __                   ____           __        ____  _____           _       __",
+    r"  / ____/__  ____  / /_____  ____       /  _/___  _____/ /_____ _/ / / / ___/__________(_)___  / /_",
+    r" / / __/ _ \/ __ \/ __/ __ \/ __ \      / // __ \/ ___/ __/ __ `/ / /  \__ \/ ___/ ___/ / __ \/ __/",
+    r" /_/ /  __/ / / / /_/ /_/ / /_/ /    _/ // / / (__  ) /_/ /_/ / / /  ___/ / /__/ /  / / /_/ / /_",
+    r"\____/\___/_/ /_/\__/\____/\____/    /___/_/ /_/____/\__/\__,_/_/_/  /____/\___/_/  /_/ .___/\__/",
+    r"                                                                                 /_/",
+)
+
 
 class TestTitleWidth(unittest.TestCase):
     def test_art_width_is_longest_line(self):
@@ -32,8 +41,31 @@ class TestTitleWidth(unittest.TestCase):
         self.assertEqual(ui.title_lines_for_width(ui.TITLE_ART, ui.PLAIN_TITLE, width + 1),
                          [ui.PLAIN_TITLE])
 
+    def test_title_art_matches_lead_supplied_copy_byte_for_byte(self):
+        self.assertEqual(ui.TITLE_ART, EXPECTED_TITLE_ART)
+        self.assertEqual(len(ui.TITLE_ART), len(EXPECTED_TITLE_ART))
+        for got, want in zip(ui.TITLE_ART, EXPECTED_TITLE_ART):
+            self.assertEqual(got.encode("utf-8"), want.encode("utf-8"))
+
     def test_empty_art_always_plain(self):
         self.assertEqual(ui.title_lines_for_width((), "Plain", 200), ["Plain"])
+
+
+class TestSelectionSkipping(unittest.TestCase):
+    def test_selectable_indices_excludes_blocked(self):
+        self.assertEqual(ui.selectable_indices(5, (1, 3)), [0, 2, 4])
+        self.assertEqual(ui.selectable_indices(3), [0, 1, 2])
+
+    def test_move_selection_skips_blocked_and_wraps(self):
+        self.assertEqual(ui.move_selection(0, 1, 5, (1,)), 2)
+        self.assertEqual(ui.move_selection(2, -1, 5, (1,)), 0)
+        self.assertEqual(ui.move_selection(4, 1, 5, (1,)), 0)
+        self.assertEqual(ui.move_selection(0, -1, 5, (1,)), 4)
+
+    def test_snap_selection_moves_off_blocked(self):
+        self.assertEqual(ui.snap_selection(1, 5, (1,)), 2)
+        self.assertEqual(ui.snap_selection(4, 5, (4,)), 0)
+        self.assertEqual(ui.snap_selection(0, 5, (1,)), 0)
 
 
 class TestBoxGeometry(unittest.TestCase):
@@ -106,6 +138,14 @@ class TestPlainTextUI(unittest.TestCase):
     def test_out_of_range_reprompts(self):
         outcome = FakePlainUI(["9", "1"]).show_menu((), "T", ["Only"])
         self.assertEqual(outcome, ui.MenuResult(kind="select", index=0))
+
+    def test_non_selectable_number_is_rejected_then_selectable_works(self):
+        # Index 1 (the separator) is blocked: entering 2 reprompts.
+        u = FakePlainUI(["2", "1"])
+        outcome = u.show_menu((), "T", ["One", "-------", "Three"], non_selectable=(1,))
+        self.assertEqual(outcome, ui.MenuResult(kind="select", index=0))
+        self.assertIn("not selectable", u.output.getvalue())
+        self.assertNotIn("2. -------", u.output.getvalue())
 
     def test_narrow_terminal_uses_plain_title(self):
         u = FakePlainUI(["1"], cols=10)
