@@ -14,10 +14,13 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4b (execute the disks plan) — **finalised**,
-  coder starting. Destructive: lead-VM-tested only.
-- **Next step:** 4b coder → reviewer → manager final check, commit,
-  push `dev`. Lead tests 4b in a VM and reports back.
+- **Current round:** Round 4 (Preparing the disks) — **done**
+  (4a + 4b, 2026-12-31, committed and pushed to `dev`).
+- **Next step:** lead tests 4b in a VM and reports back. Then
+  "The stage file" (Round 5). **Reminders:** if encryption was used,
+  `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
+  *inside the chroot* before the initramfs; if a manual disk config
+  was used, later steps must tolerate an unknown layout.
 - **Releases:** none.
 
 ## Releases
@@ -359,8 +362,7 @@ implemented until the lead agrees.
 
 ## Round 4 — Preparing the disks
 
-- Status: **4a done** (2026-12-31); **4b finalised** (2026-12-31) —
-  coder starting.
+- Status: **done** (2026-12-31) — 4a and 4b both committed.
 - Handbook section(s): Handbook:AMD64/Installation/Disks
   ("Partitioning the disk with GPT for UEFI", "Creating file systems",
   "Mounting the root partition").
@@ -517,6 +519,20 @@ implemented until the lead agrees.
   4b-readiness blocker noted above.
 - Manager final check: **passed** (2026-12-31) — 173 tests OK; no
   tracked docs edited by workers; nothing destructive executed.
+- Implementation notes (4b): Finalize executes the 4a plan in order
+  via `runner.run_command`, stopping on first failure; stage
+  verification via `capture_command` (partition count after
+  partitioning, `/dev/mapper/*` after `luksOpen`, `mountpoint -q`
+  after mounting); `modprobe dm_crypt` before `luksFormat` when
+  encrypting; `executed: true` recorded only on full success (and
+  cleared at execution start so a failed redo leaves no stale claim).
+  Dry-run returns rc 1 executing nothing. 191 tests (was 173).
+- Review verdict (4b): **PASS** (re-review, 2026-12-31) after fix
+  round 1 (stale `executed` flag, preview-notice edge, dry-run
+  guards). First reviewer PASS with the stale-flag should-fix.
+- Manager final check (4b): **passed** (2026-12-31) — 191 tests OK;
+  no tracked docs edited by workers; nothing destructive executed
+  during development.
 
 ---
 

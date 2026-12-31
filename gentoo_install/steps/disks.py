@@ -1,14 +1,20 @@
-"""Handbook chapter: Preparing the disks (Round 4a: plan/editor only).
+"""Handbook chapter: Preparing the disks (Round 4a plan/editor, 4b execution).
 
-Round 4a never executes a destructive command. It
+It
 
 * lists whole disks parsed from ``lsblk -J`` (read-only),
 * lets the user edit a GPT layout in the UI (curses or plain text),
 * builds the handbook-ordered command plan as a pure function, and
-* shows that plan on the real terminal and asks for confirmation.
+* on Finalize, after showing the plan and confirming, **executes** the
+  plan in order (Round 4b) via :func:`runner.run_command`.
 
-Finalizing returns a success result carrying the plan in
-``state.data["disks"]`` -- execution is Round 4b, lead-VM-tested only.
+Execution stops at the first failing command or failed verification;
+``state.data["disks"]`` gains ``executed: true`` only after every
+command and verification succeeds. Retry re-runs the whole step and
+Finalize re-executes from the start (re-confirmed) -- there is no
+partial-resume. ``--dry-run`` Finalize prints the plan and executes
+nothing, returning rc 1. Destructive execution is lead-VM-tested only;
+tests simulate ``runner`` entirely.
 The manual path drops to a shell (banner via :func:`runner.run_shell`)
 and, on return, asks whether to mark the step finished; confirming
 records ``state.data["disks"]["manual"] = True`` and returns success so
@@ -95,6 +101,25 @@ def format_mib(mib: int) -> str:
     if mib % 1024 == 0:
         return f"{mib // 1024} GiB"
     return f"{mib} MiB"
+
+
+_PARTED_ROW_RE = re.compile(r"^\s*(\d+)\s+(\S+)\s+(\S+)\s+(\S+)")
+
+
+def parse_parted_partition_count(text: str) -> int:
+    """Count partition rows in ``parted -s <disk> print`` output.
+
+    Partition rows start with a number followed by start, end and size
+    (`` 1      1049kB   2100MB   2097MB   fat32   ESP   esp``); the
+    ``Number Start End Size ...`` header and the ``Disk ...`` / ``Model:``
+    lines do not match, so they are not counted.
+    """
+    return sum(1 for line in text.splitlines() if _PARTED_ROW_RE.match(line))
+
+
+def parted_print_command(disk: Disk) -> list[str]:
+    """Read-only ``parted print`` argv used to verify partitioning."""
+    return ["parted", "-s", disk.device, "print"]
 
 
 def parse_meminfo_kib(text: str) -> int:
@@ -389,6 +414,7 @@ def build_plan(disk: Disk, layout: DiskLayout) -> list[list[str]]:
     # 3. Encryption first (LUKS format + open + mkfs on the mapper
     # devices), then the unencrypted /efi and /boot filesystems.
     if layout.encrypt:
+        plan.append(["modprobe", "dm_crypt"])
         for label in ("/home", "/"):
             if label == "/home" and not layout.home.enabled:
                 continue
@@ -420,10 +446,10 @@ def build_plan(disk: Disk, layout: DiskLayout) -> list[list[str]]:
 
 
 def format_plan(disk: Disk, layout: DiskLayout, plan: list[list[str]]) -> list[str]:
-    """Numbered, human-readable rendering of ``plan`` for the preview."""
+    """Numbered, human-readable rendering of ``plan`` for Finalize."""
     lines = [
         f"Disk plan for /dev/{disk.name} ({disk.size_text or format_mib(disk.size_mib)})"
-        f" -- Round 4a preview only; nothing will be executed.",
+        f" -- Finalize will execute this plan after confirmation.",
         f"Encryption: {'on (LUKS: /home and /)' if layout.encrypt else 'off'}"
         f"   Swap: {'off' if not layout.swap.enabled else format_mib(layout.swap.size_mib or 0)}"
         f"   /home: {'off' if not layout.home.enabled else f'{layout.home.filesystem}, {format_mib(layout.home.size_mib or 0)}'}",
@@ -441,10 +467,11 @@ class DisksStep(Step):
     id = "disks"
     title = "Preparing the disks"
     description = (
-        "Round 4a: choose a disk and edit a GPT layout, then preview the "
-        "full plan. Nothing destructive is executed -- Finalize only "
-        "shows the plan for confirmation. You can also do it manually "
-        "in the shell and mark this step finished."
+        "Choose a disk and edit a GPT layout, then Finalize to execute "
+        "the full plan (destructive: wipes the disk, partitions, "
+        "formats and mounts it). The plan is shown and confirmed "
+        "first; a failure stops immediately. You can also do it "
+        "manually in the shell and mark this step finished."
     )
 
     def __init__(self, *, disk_fetcher=None, meminfo_reader=None) -> None:
@@ -501,6 +528,228 @@ class DisksStep(Step):
         if ctx.state is not None:
             ctx.state.data["disks"] = data
 
+    @staticmethod
+    def _clear_executed_claim(ctx: StepContext) -> None:
+        """Drop any stale ``executed`` claim from ``state.data["disks"]``.
+
+        Called when execution starts, before any plan command runs, so a
+        failed re-execution cannot leave a previous ``executed: true``
+        behind. Only the ``executed`` key is removed; other recorded
+        fields are left untouched. ``executed: true`` is re-recorded
+        only after every command and verification succeeds.
+        """
+        state = getattr(ctx, "state", None)
+        data = getattr(state, "data", None) if state is not None else None
+        if isinstance(data, dict):
+            disks = data.get("disks")
+            if isinstance(disks, dict):
+                disks.pop("executed", None)
+
+    # -- 4b execution --------------------------------------------------------
+
+    @staticmethod
+    def _preview_notice(ctx: StepContext) -> str | None:
+        """Notice for a leftover 4a preview in state, else ``None``.
+
+        A 4a Finalize recorded ``manual: False`` with no ``executed``
+        flag and marked the step completed even though nothing ran.
+        Surface that on entry so Finalize is understood to execute now.
+        """
+        state = getattr(ctx, "state", None)
+        data = getattr(state, "data", None) if state is not None else None
+        disks = data.get("disks") if isinstance(data, dict) else None
+        if isinstance(disks, dict) and disks.get("manual") is False \
+                and disks.get("executed") is not True:
+            return ("Note: a previous Finalize only previewed this plan "
+                    "(Round 4a) and executed nothing. Finalize will now "
+                    "execute the plan for real.")
+        return None
+
+    @staticmethod
+    def _stage_for_command(command: list[str]) -> str:
+        """Stage name for a plan command (used in failure summaries)."""
+        if not command:
+            return "execution"
+        if command[0] in ("wipefs", "parted"):
+            return "partitioning"
+        if command[0] in ("mkswap", "swapon"):
+            return "swap"
+        if command[0] in ("modprobe", "cryptsetup"):
+            return "encryption"
+        if command[0].startswith("mkfs."):
+            return "filesystems"
+        if command[0] in ("mkdir", "mount"):
+            return "mounting"
+        return "execution"
+
+    def _execution_failure(self, ctx: StepContext, *, stage: str,
+                           command: list[str], returncode: int,
+                           log_path, detail: str) -> RunResult:
+        """Failure result naming the failed stage/command, preserving its log."""
+        summary = (
+            f"FAILED at stage '{stage}': {shlex.join(command)} exited with "
+            f"{returncode}. {detail} Execution stopped immediately and "
+            "nothing was recorded as executed. Retry returns to the step "
+            "screen; Finalizing again re-executes the full plan from the "
+            "start (re-confirmed) -- there is no partial-resume."
+        )
+        return RunResult(command=list(command), returncode=returncode,
+                         log_path=log_path, dry_run=ctx.dry_run,
+                         summary=summary)
+
+    def _dry_run_verification_failure(self, ctx: StepContext, *, stage: str,
+                                      command: list[str]) -> RunResult:
+        """Refusal result for a verification in dry-run mode.
+
+        Verification helpers must never run for real under
+        ``--dry-run``; return a failure instead of capturing anything.
+        """
+        return self._execution_failure(
+            ctx, stage=stage, command=command, returncode=1, log_path=None,
+            detail="[dry-run] Verification was not executed in dry-run "
+                   "mode; refusing to run it for real.")
+
+    def _verify_partition_count(self, ctx: StepContext, disk: Disk,
+                                expected: int) -> RunResult | None:
+        """Read-only check: ``parted print`` shows ``expected`` partitions.
+
+        Returns a failure result on mismatch, ``None`` on success.
+        """
+        command = parted_print_command(disk)
+        if ctx.dry_run:
+            return self._dry_run_verification_failure(
+                ctx, stage="partition verification", command=command)
+        capture = runner.capture_command(
+            command, log_dir=ctx.log_dir, dry_run=False,
+            suspend=ctx.suspended)
+        if capture.returncode != 0:
+            return self._execution_failure(
+                ctx, stage="partition verification", command=command,
+                returncode=capture.returncode, log_path=capture.log_path,
+                detail="Could not read the partition table to verify it.")
+        found = parse_parted_partition_count(capture.stdout)
+        if found != expected:
+            return self._execution_failure(
+                ctx, stage="partition verification", command=command,
+                returncode=1, log_path=capture.log_path,
+                detail=f"Expected {expected} partition(s) on "
+                       f"/dev/{disk.name}, found {found}.")
+        return None
+
+    def _verify_mapper(self, ctx: StepContext, name: str) -> RunResult | None:
+        """Read-only check: ``/dev/mapper/<name>`` exists after luksOpen."""
+        path = f"/dev/mapper/{name}"
+        command = ["test", "-e", path]
+        if ctx.dry_run:
+            return self._dry_run_verification_failure(
+                ctx, stage="encryption verification", command=command)
+        capture = runner.capture_command(
+            command, log_dir=ctx.log_dir, dry_run=False,
+            suspend=ctx.suspended)
+        if capture.returncode != 0:
+            return self._execution_failure(
+                ctx, stage="encryption verification", command=command,
+                returncode=capture.returncode, log_path=capture.log_path,
+                detail=f"{path} does not exist after luksOpen.")
+        return None
+
+    def _verify_mounts(self, ctx: StepContext,
+                       mountpoints: list[str]) -> RunResult | None:
+        """Read-only check: every expected mountpoint is mounted.
+
+        Checks in plan order and stops at the first unmounted point.
+        """
+        if ctx.dry_run:
+            return self._dry_run_verification_failure(
+                ctx, stage="mount verification",
+                command=["mountpoint", "-q", mountpoints[0]]
+                        if mountpoints else ["mountpoint", "-q"])
+        for mountpoint in mountpoints:
+            command = ["mountpoint", "-q", mountpoint]
+            capture = runner.capture_command(
+                command, log_dir=ctx.log_dir, dry_run=False,
+                suspend=ctx.suspended)
+            if capture.returncode != 0:
+                return self._execution_failure(
+                    ctx, stage="mount verification", command=command,
+                    returncode=capture.returncode, log_path=capture.log_path,
+                    detail=f"{mountpoint} is not mounted.")
+        return None
+
+    def _execute_plan(self, ctx: StepContext, disk: Disk,
+                      layout: DiskLayout, plan: list[list[str]]) -> RunResult:
+        """Execute ``plan`` in order; rc 0 only after every stage succeeds.
+
+        Each command runs via :func:`runner.run_command` with the TUI
+        suspended (output streamed to the real terminal, so
+        ``cryptsetup luksFormat`` prompts there, never in the TUI, and
+        passphrases are never stored). On the first non-zero exit code
+        execution stops immediately and a failure result naming the
+        stage and command is returned; ``executed: true`` is recorded
+        only after all commands and verifications pass. In
+        ``--dry-run`` mode this refuses to execute anything (rc 1,
+        without calling the runner) as a defence-in-depth guard --
+        Finalize normally handles dry-run separately, printing the
+        plan and returning rc 1. Any stale ``executed`` claim is
+        dropped before the first plan command runs, so a failed
+        re-execution cannot leave ``executed: true`` behind.
+        """
+        if ctx.dry_run:
+            return self._result(
+                ctx, returncode=1,
+                message="gentoo-install disks: [dry-run] plan for "
+                        f"/dev/{disk.name} ({len(plan)} commands) shown "
+                        "only, nothing executed.",
+                summary="[dry-run] _execute_plan refused to run in "
+                        f"dry-run mode: the plan for /dev/{disk.name} "
+                        f"({len(plan)} commands) was not executed and "
+                        "nothing was recorded as executed.")
+        self._clear_executed_claim(ctx)
+        expected_partitions = sum(
+            1 for cmd in plan if cmd and cmd[0] == "parted" and "mkpart" in cmd)
+        partitioning_indices = [i for i, cmd in enumerate(plan)
+                               if cmd and cmd[0] in ("wipefs", "parted")]
+        partitioning_end = partitioning_indices[-1] if partitioning_indices else -1
+        mountpoints = [cmd[2] for cmd in plan if cmd and cmd[0] == "mount" and len(cmd) >= 3]
+        mounts_done = 0
+        for index, command in enumerate(plan):
+            result = runner.run_command(
+                list(command), log_dir=ctx.log_dir, dry_run=False,
+                suspend=ctx.suspended)
+            if result.returncode != 0:
+                return self._execution_failure(
+                    ctx, stage=self._stage_for_command(command),
+                    command=command, returncode=result.returncode,
+                    log_path=result.log_path,
+                    detail="The command failed; later stages were not run.")
+            if index == partitioning_end:
+                failure = self._verify_partition_count(ctx, disk, expected_partitions)
+                if failure is not None:
+                    return failure
+            elif command[0] == "cryptsetup" and len(command) >= 4 and command[1] == "luksOpen":
+                failure = self._verify_mapper(ctx, command[3])
+                if failure is not None:
+                    return failure
+            elif command[0] == "mount":
+                mounts_done += 1
+                if mounts_done == len(mountpoints):
+                    failure = self._verify_mounts(ctx, mountpoints)
+                    if failure is not None:
+                        return failure
+        self._record_state(ctx, {
+            "manual": False, "disk": disk.name,
+            "layout": layout_to_dict(disk, layout),
+            "plan": [list(cmd) for cmd in plan], "executed": True,
+        })
+        return self._result(
+            ctx, returncode=0,
+            message="gentoo-install disks: plan executed for "
+                    f"/dev/{disk.name} ({len(plan)} commands, partitioning "
+                    "and mounts verified).",
+            summary=f"Plan executed successfully for /dev/{disk.name} "
+                    f"({len(plan)} commands). Partitioning and mounts were "
+                    "verified; recorded executed: true in state.")
+
     def _shell_escape(self, ctx: StepContext) -> None:
         runner.run_shell(suspend=ctx.suspended, dry_run=ctx.dry_run)
 
@@ -538,13 +787,16 @@ class DisksStep(Step):
     # -- drive selection -----------------------------------------------------
 
     def _drive_screen(self, ctx: StepContext, disks: list[Disk],
-                      error: str | None) -> RunResult:
+                      error: str | None,
+                      preview_notice: str | None = None) -> RunResult:
         manual_index = len(disks)
         while True:
             items = [drive_menu_item(d) for d in disks] + [
                 "Do it manually", "Shell escape", "Exit"]
-            info = ["Select a disk to build a layout for (Round 4a: preview only).",
+            info = ["Select a disk to build a layout for (Finalize executes the plan).",
                     "Disks with existing partitions will be wiped by the plan."]
+            if preview_notice:
+                info.append(preview_notice)
             if ctx.dry_run:
                 info.append("[dry-run] 'lsblk -J' is printed, not executed.")
             if error:
@@ -555,7 +807,8 @@ class DisksStep(Step):
                 TITLE_ART, PLAIN_TITLE, items, info_lines=info)
             if outcome.kind == "select" and outcome.index is not None:
                 if outcome.index < len(disks):
-                    return self._layout_editor(ctx, disks[outcome.index])
+                    return self._layout_editor(ctx, disks[outcome.index],
+                                               preview_notice=preview_notice)
                 if outcome.index == manual_index:
                     manual = self._manual_flow(ctx)
                     if manual is not None:
@@ -602,7 +855,7 @@ class DisksStep(Step):
             f"Enter: cycle filesystem)",
             f"Encrypt?: {'yes' if layout.encrypt else 'no'}  "
             f"(Enter: toggle; /efi and /boot stay unencrypted)",
-            "Finalize (show plan and confirm)",
+            "Finalize (show plan and execute)",
             "Do it manually",
             "Shell escape",
             "Exit",
@@ -701,7 +954,8 @@ class DisksStep(Step):
             layout.home.filesystem = _cycle_filesystem(layout.home.filesystem)
         return []
 
-    def _layout_editor(self, ctx: StepContext, disk: Disk) -> RunResult:
+    def _layout_editor(self, ctx: StepContext, disk: Disk,
+                       preview_notice: str | None = None) -> RunResult:
         layout = default_layout(disk, self._fetch_mem_total_kib(ctx))
         default_swap_mib = layout.swap.size_mib or FALLBACK_SWAP_MIB
         errors: list[str] = []
@@ -710,7 +964,9 @@ class DisksStep(Step):
             items = self._editor_items(disk, layout)
             info = [f"Disk: /dev/{disk.name} ({disk.size_text or format_mib(disk.size_mib)})"
                     + (f" — {disk.model}" if disk.model else ""),
-                    "/ gets the remainder; Finalize only previews the plan (Round 4a)."]
+                    "/ gets the remainder; Finalize executes the plan (destructive)."]
+            if preview_notice:
+                info.append(preview_notice)
             if disk.partitions:
                 info.append(f"WARNING: /dev/{disk.name} has {len(disk.partitions)} "
                             f"existing partition(s) — finalizing the plan would wipe it.")
@@ -751,23 +1007,33 @@ class DisksStep(Step):
                         for line in format_plan(disk, layout, plan):
                             sys.stdout.write(line + "\n")
                         sys.stdout.flush()
-                    if self._confirm(
-                            ctx, "Finalize this layout?",
-                            detail="The full plan was shown above. Round 4a "
-                                   "only previews it — nothing will be executed."):
-                        self._record_state(ctx, {
-                            "manual": False, "disk": disk.name,
-                            "layout": layout_to_dict(disk, layout),
-                            "plan": [list(cmd) for cmd in plan],
-                        })
-                        return self._result(
-                            ctx, returncode=0,
-                            message="gentoo-install disks: plan previewed and "
-                                    "confirmed (Round 4a, nothing executed).\n"
-                                    + "\n".join(format_plan(disk, layout, plan)),
-                            summary=f"Plan built for /dev/{disk.name} "
-                                    f"({len(plan)} commands). Round 4a: preview "
-                                    f"only — nothing was executed.")
+                    if ctx.dry_run:
+                        detail = (
+                            "[dry-run] The full plan was shown above. "
+                            "Finalize in dry-run mode prints the plan "
+                            "only -- nothing will be executed and the "
+                            "step will not be marked completed.")
+                    else:
+                        detail = (
+                            "The full plan was shown above. Confirming "
+                            f"WIPES /dev/{disk.name} and executes every "
+                            "command on the real terminal. If encrypting, "
+                            "cryptsetup prompts for the passphrase there "
+                            "(never in the TUI, never stored). A failure "
+                            "stops immediately; retrying re-executes "
+                            "the full plan from the start.")
+                    if self._confirm(ctx, "Finalize this layout?", detail=detail):
+                        if ctx.dry_run:
+                            return self._result(
+                                ctx, returncode=1,
+                                message="gentoo-install disks: [dry-run] "
+                                        "plan printed, nothing executed.\n"
+                                        + "\n".join(format_plan(disk, layout, plan)),
+                                summary="[dry-run] Finalize printed the plan "
+                                        f"for /dev/{disk.name} ({len(plan)} "
+                                        "commands) only. Nothing was executed "
+                                        "and the step was not marked completed.")
+                        return self._execute_plan(ctx, disk, layout, plan)
                     errors = []
                 elif outcome.index == 7:
                     manual = self._manual_flow(ctx)
@@ -798,7 +1064,8 @@ class DisksStep(Step):
                 message="gentoo-install disks: no UI available for the editor.",
                 summary="The disks editor needs a UI; nothing was done.")
         disks, error = self._fetch_disks(ctx)
-        return self._drive_screen(ctx, disks, error)
+        return self._drive_screen(ctx, disks, error,
+                                  preview_notice=self._preview_notice(ctx))
 
 
 __all__ = [
@@ -822,7 +1089,9 @@ __all__ = [
     "layout_to_dict",
     "parse_lsblk_json",
     "parse_meminfo_kib",
+    "parse_parted_partition_count",
     "parse_size_mib",
+    "parted_print_command",
     "partition_device",
     "root_size_mib",
     "swap_default_gib",

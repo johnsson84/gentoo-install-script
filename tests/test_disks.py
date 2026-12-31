@@ -10,13 +10,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gentoo_install import runner  # noqa: E402
-from gentoo_install.runner import CaptureResult  # noqa: E402
+from gentoo_install.runner import CaptureResult, RunResult  # noqa: E402
 from gentoo_install.state import State  # noqa: E402
 from gentoo_install.steps.disks import (  # noqa: E402
     BOOT_SIZE_MIB, Disk, DisksStep, DiskLayout, EFI_SIZE_MIB, LSBLK_CMD,
     PartitionInfo, PartitionSpec, build_plan, default_layout, drive_menu_item,
-    format_plan, parse_lsblk_json, parse_meminfo_kib, parse_size_mib,
-    partition_device, root_size_mib, swap_default_gib, validate_layout,
+    format_plan, parse_lsblk_json, parse_meminfo_kib, parse_parted_partition_count,
+    parse_size_mib, parted_print_command, partition_device, root_size_mib,
+    swap_default_gib, validate_layout,
 )
 from gentoo_install.ui import MenuResult  # noqa: E402
 from gentoo_install.wizard import StepContext  # noqa: E402
@@ -62,6 +63,94 @@ def make_ctx(tmp, ui, *, dry_run=False, state=None):
     return StepContext(dry_run=dry_run, log_dir=Path(tmp),
                        suspended=contextlib.nullcontext, ui=ui,
                        state=state if state is not None else State())
+
+
+def _parted_print(partitions):
+    rows = "\n".join(
+        f" {i}      {start}   {end}   {size}   {fs}" + (f"   {name}" if name else "")
+        for i, (start, end, size, fs, name) in enumerate(partitions, start=1))
+    return (
+        "Model: ATA VBOX HARDDISK\n"
+        "Disk /dev/sda: 512GB\n"
+        "Sector size (logical/physical): 512B/512B\n"
+        "Partition Table: gpt\n"
+        "Disk Flags:\n\n"
+        "Number  Start    End      Size     File system  Name       Flags\n"
+        + rows + "\n")
+
+
+PARTED_PRINT_4 = _parted_print([
+    ("1049kB", "2100MB", "2097MB", "fat32", "ESP"),
+    ("2100MB", "4200MB", "2100MB", "ext4", "/boot"),
+    ("4200MB", "12300MB", "8100MB", "linux-swap(v1)", ""),
+    ("12300MB", "512GB", "500GB", "xfs", "/"),
+])
+PARTED_PRINT_5 = _parted_print([
+    ("1049kB", "2100MB", "2097MB", "fat32", "ESP"),
+    ("2100MB", "4200MB", "2100MB", "ext4", "/boot"),
+    ("4200MB", "12300MB", "8100MB", "linux-swap(v1)", ""),
+    ("12300MB", "32700MB", "20GiB", "xfs", "/home"),
+    ("32700MB", "512GB", "480GB", "xfs", "/"),
+])
+PARTED_PRINT_3 = _parted_print([
+    ("1049kB", "2100MB", "2097MB", "fat32", "ESP"),
+    ("2100MB", "4200MB", "2100MB", "ext4", "/boot"),
+    ("4200MB", "512GB", "500GB", "xfs", "/"),
+])
+
+
+class FakeDisksRunner:
+    """Recording stand-in for runner.run_command / runner.capture_command.
+
+    No real subprocess is ever spawned: run outcomes come from
+    ``run_rc`` (default 0), capture outcomes from the parted/mapper/
+    mountpoint fixtures. ``events`` preserves the interleaving of
+    runs and captures so tests can assert stage ordering.
+    """
+
+    def __init__(self, *, run_rc=None, parted_text=PARTED_PRINT_4,
+                 mapper_rc=None, mountpoint_rc=None, capture_rc=None):
+        self.run_rc = {tuple(k): v for k, v in (run_rc or {}).items()}
+        self.capture_rc = {tuple(k): v for k, v in (capture_rc or {}).items()}
+        self.mapper_rc = dict(mapper_rc or {})
+        self.mountpoint_rc = dict(mountpoint_rc or {})
+        self.parted_text = parted_text
+        self.events = []
+
+    @staticmethod
+    def _log(log_dir):
+        return Path(log_dir) / "fake.log"
+
+    def run_command(self, argv, **kwargs):
+        command = list(argv)
+        self.events.append(("run", command))
+        return RunResult(command=command,
+                         returncode=self.run_rc.get(tuple(command), 0),
+                         log_path=self._log(kwargs["log_dir"]),
+                         dry_run=kwargs.get("dry_run", False))
+
+    def capture_command(self, argv, **kwargs):
+        command = list(argv)
+        self.events.append(("capture", command))
+        rc = self.capture_rc.get(tuple(command), 0)
+        stdout = ""
+        if command[0] == "parted" and "print" in command:
+            stdout = self.parted_text if rc == 0 else ""
+        elif command[0] == "test" and command[1] == "-e" and len(command) >= 3:
+            rc = self.mapper_rc.get(command[2], rc)
+        elif command[0] == "mountpoint" and len(command) >= 3:
+            rc = self.mountpoint_rc.get(command[2], rc)
+        return CaptureResult(command=command, returncode=rc, stdout=stdout,
+                             stderr="", log_path=self._log(kwargs["log_dir"]),
+                             dry_run=kwargs.get("dry_run", False))
+
+    @property
+    def run_calls(self):
+        return [cmd for kind, cmd in self.events if kind == "run"]
+
+    @property
+    def capture_calls(self):
+        return [cmd for kind, cmd in self.events if kind == "capture"]
 
 
 class FakeDisksUI:
@@ -280,6 +369,14 @@ class TestPlanBuilder(unittest.TestCase):
         self.assertLess(on.index(["mkfs.btrfs", "/dev/sda4"]),
                         on.index(["mkfs.xfs", "/dev/sda5"]))
 
+    def test_encrypt_loads_dm_crypt_before_first_luksFormat(self):
+        _disk, _layout, plan = self._plan(encrypt=True)
+        self.assertEqual(plan.count(["modprobe", "dm_crypt"]), 1)
+        self.assertLess(plan.index(["modprobe", "dm_crypt"]),
+                        plan.index(["cryptsetup", "luksFormat", "/dev/sda4"]))
+        _disk, _layout, plain = self._plan(encrypt=False)
+        self.assertNotIn(["modprobe", "dm_crypt"], plain)
+
     def test_encrypt_uses_luks_and_mapper_devices(self):
         _disk, _layout, plan = self._plan(encrypt=True, home=True)
         self.assertIn(["cryptsetup", "luksFormat", "/dev/sda4"], plan)
@@ -300,10 +397,11 @@ class TestPlanBuilder(unittest.TestCase):
         self.assertNotIn("mapper/home", " ".join(" ".join(c) for c in plan))
         self.assertIn(["cryptsetup", "luksOpen", "/dev/sda4", "root"], plan)
 
-    def test_format_plan_numbers_commands_and_marks_preview(self):
+    def test_format_plan_numbers_commands_and_marks_execution(self):
         disk, layout, plan = self._plan()
         lines = format_plan(disk, layout, plan)
-        self.assertIn("preview only", lines[0])
+        self.assertIn("execute", lines[0])
+        self.assertNotIn("preview", lines[0])
         self.assertEqual(len(lines), len(plan) + 3)
         self.assertTrue(lines[3].startswith("1. wipefs -a /dev/sda"))
 
@@ -385,40 +483,48 @@ class TestEditorInteractions(unittest.TestCase):
             disk_fetcher=lambda ctx: [make_disk()],
             meminfo_reader=lambda: MEMINFO_16G)
 
-    def test_finalize_confirmed_builds_plan_only_and_records_state(self):
+    def _run_with_fake(self, ui, *, state=None, fake=None, dry_run=False):
+        """Run the step with a recording fake runner; return (result, fake, stdout)."""
+        fake = fake if fake is not None else FakeDisksRunner()
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command), \
+                contextlib.redirect_stdout(io.StringIO()) as buf:
+            result = self._step().run(
+                make_ctx(tmp, ui, state=state if state is not None else State(),
+                         dry_run=dry_run))
+        return result, fake, buf.getvalue()
+
+    def test_finalize_confirmed_executes_plan_and_records_executed(self):
         # Drive: pick sda. Editor: Finalize (6). Confirm: Yes.
         ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
         state = State()
-        with tempfile.TemporaryDirectory() as tmp, \
-                unittest.mock.patch.object(runner.subprocess, "run") as sub_run, \
-                unittest.mock.patch.object(runner.subprocess, "Popen") as popen, \
-                unittest.mock.patch.object(runner, "run_command") as run_cmd, \
-                contextlib.redirect_stdout(io.StringIO()) as buf:
-            result = self._step().run(make_ctx(tmp, ui, state=state))
-        sub_run.assert_not_called()
+        with unittest.mock.patch.object(runner.subprocess, "run") as sub_run, \
+                unittest.mock.patch.object(runner.subprocess, "Popen") as popen:
+            result, fake, printed = self._run_with_fake(ui, state=state)
+        sub_run.assert_not_called()  # all execution went through the fake
         popen.assert_not_called()
-        run_cmd.assert_not_called()
         self.assertEqual(result.returncode, 0)
-        self.assertIn("preview", result.summary)
-        self.assertIn("nothing was executed", result.summary)
-        self.assertIn("wipefs -a /dev/sda", buf.getvalue())
-        self.assertIn("1. wipefs", buf.getvalue())
+        self.assertIn("executed", result.summary.lower())
+        self.assertIn("verified", result.summary.lower())
+        self.assertIn("wipefs -a /dev/sda", printed)
+        self.assertIn("1. wipefs", printed)
         recorded = state.data["disks"]
         self.assertFalse(recorded["manual"])
+        self.assertTrue(recorded["executed"])
         self.assertEqual(recorded["disk"], "sda")
         self.assertEqual(recorded["plan"][0], ["wipefs", "-a", "/dev/sda"])
         self.assertEqual(recorded["layout"]["root"]["size_mib"],
                          512 * 1024 - (2048 + 2048 + 8 * 1024))
-        # The editor warned about... no partitions here, but info shown.
         self.assertEqual(ui.menus_seen[0][1][0], drive_menu_item(make_disk()))
+        # The fake ran exactly the recorded plan, in order.
+        self.assertEqual(fake.run_calls, recorded["plan"])
 
     def test_cycle_root_filesystem_and_efi_size_then_finalize(self):
         # Editor: cycle / (4), set /efi size (0) -> prompt "4", Finalize, Yes.
         ui = FakeDisksUI([SEL(0), SEL(4), SEL(0), SEL(6), SEL(0)], prompts=["4"])
         state = State()
-        with tempfile.TemporaryDirectory() as tmp, \
-                contextlib.redirect_stdout(io.StringIO()):
-            result = self._step().run(make_ctx(tmp, ui, state=state))
+        result, _fake, _printed = self._run_with_fake(ui, state=state)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(state.data["disks"]["layout"]["root"]["filesystem"], "btrfs")
         self.assertEqual(state.data["disks"]["layout"]["efi"]["size_mib"], 4096)
@@ -447,9 +553,9 @@ class TestEditorInteractions(unittest.TestCase):
         # Swap submenu (2) -> Disable (1), Finalize, Yes.
         ui = FakeDisksUI([SEL(0), SEL(2), SEL(1), SEL(6), SEL(0)])
         state = State()
-        with tempfile.TemporaryDirectory() as tmp, \
-                contextlib.redirect_stdout(io.StringIO()):
-            result = self._step().run(make_ctx(tmp, ui, state=state))
+        # 3 partitions without swap (ESP, /boot, /): serve a 3-row fixture.
+        result, fake, _printed = self._run_with_fake(
+            ui, state=state, fake=FakeDisksRunner(parted_text=PARTED_PRINT_3))
         self.assertEqual(result.returncode, 0)
         self.assertFalse(state.data["disks"]["layout"]["swap"]["enabled"])
         self.assertFalse(any("mkswap" in " ".join(c)
@@ -459,9 +565,9 @@ class TestEditorInteractions(unittest.TestCase):
         # Editor: /home (3) -> Enable (0) -> prompt "20", Finalize, Yes.
         ui = FakeDisksUI([SEL(0), SEL(3), SEL(0), SEL(6), SEL(0)], prompts=["20"])
         state = State()
-        with tempfile.TemporaryDirectory() as tmp, \
-                contextlib.redirect_stdout(io.StringIO()):
-            result = self._step().run(make_ctx(tmp, ui, state=state))
+        # /home enabled adds a 5th partition; serve a 5-row fixture.
+        result, _fake, _printed = self._run_with_fake(
+            ui, state=state, fake=FakeDisksRunner(parted_text=PARTED_PRINT_5))
         self.assertEqual(result.returncode, 0)
         self.assertEqual(len(ui.prompts_seen), 1)
         self.assertIn("/home size", ui.prompts_seen[0][0])
@@ -529,12 +635,274 @@ class TestEditorViaRealPlainTextUI(unittest.TestCase):
         step = DisksStep(disk_fetcher=lambda ctx: [make_disk()],
                          meminfo_reader=lambda: MEMINFO_16G)
         state = State()
+        fake = FakeDisksRunner()
         with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command), \
                 contextlib.redirect_stdout(io.StringIO()) as buf:
             result = step.run(make_ctx(tmp, ui, state=state))
         self.assertEqual(result.returncode, 0)
         self.assertIn("1. wipefs -a /dev/sda", buf.getvalue())
         self.assertEqual(state.data["disks"]["disk"], "sda")
+        self.assertTrue(state.data["disks"]["executed"])
+
+
+class TestParsePartedPartitionCount(unittest.TestCase):
+    def test_counts_partition_rows_only(self):
+        self.assertEqual(parse_parted_partition_count(PARTED_PRINT_4), 4)
+        self.assertEqual(parse_parted_partition_count(PARTED_PRINT_5), 5)
+        self.assertEqual(parse_parted_partition_count(PARTED_PRINT_3), 3)
+
+    def test_empty_and_header_only_count_zero(self):
+        self.assertEqual(parse_parted_partition_count(""), 0)
+        self.assertEqual(parse_parted_partition_count(
+            "Number  Start    End      Size     File system\n"), 0)
+
+    def test_parted_print_command(self):
+        self.assertEqual(parted_print_command(make_disk()),
+                         ["parted", "-s", "/dev/sda", "print"])
+
+
+class TestExecution(unittest.TestCase):
+    """Round 4b: Finalize executes the plan, mocked end to end."""
+
+    def _step(self):
+        return DisksStep(
+            disk_fetcher=lambda ctx: [make_disk()],
+            meminfo_reader=lambda: MEMINFO_16G)
+
+    def _run(self, ui, *, state=None, fake=None, dry_run=False):
+        fake = fake if fake is not None else FakeDisksRunner()
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command), \
+                contextlib.redirect_stdout(io.StringIO()) as buf:
+            result = self._step().run(
+                make_ctx(tmp, ui, state=state if state is not None else State(),
+                         dry_run=dry_run))
+        return result, fake, buf.getvalue()
+
+    def _expected_plain_plan(self):
+        disk = make_disk()
+        return build_plan(disk, default_layout(disk, parse_meminfo_kib(MEMINFO_16G)))
+
+    def test_full_sequence_in_order_with_verifications(self):
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        state = State()
+        result, fake, _printed = self._run(ui, state=state)
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(state.data["disks"]["executed"])
+        # Exactly the built plan, in order, nothing skipped or reordered.
+        self.assertEqual(fake.run_calls, self._expected_plain_plan())
+        # Partition verification after the last partitioning command,
+        # before swap/filesystems.
+        print_idx = fake.events.index(("capture", parted_print_command(make_disk())))
+        last_parted = max(i for i, (kind, cmd) in enumerate(fake.events)
+                          if kind == "run" and cmd[0] == "parted")
+        mkswap_idx = fake.events.index(("run", ["mkswap", "/dev/sda3"]))
+        self.assertLess(last_parted, print_idx)
+        self.assertLess(print_idx, mkswap_idx)
+        # Mount verification after the last mount, in mount order.
+        last_mount = max(i for i, (kind, cmd) in enumerate(fake.events)
+                         if kind == "run" and cmd[0] == "mount")
+        mount_checks = [cmd[2] for kind, cmd in fake.events
+                        if kind == "capture" and cmd[0] == "mountpoint"]
+        self.assertEqual(mount_checks, ["/mnt/gentoo", "/mnt/gentoo/efi",
+                                        "/mnt/gentoo/boot"])
+        self.assertTrue(all(i > last_mount for i, (kind, cmd) in enumerate(fake.events)
+                            if kind == "capture" and cmd[0] == "mountpoint"))
+
+    def test_encrypt_home_sequence_and_mapper_verification(self):
+        # /home (3) -> Enable (0) prompt "20"; encrypt (5); Finalize; Yes.
+        ui = FakeDisksUI([SEL(0), SEL(3), SEL(0), SEL(5), SEL(6), SEL(0)],
+                         prompts=["20"])
+        state = State()
+        result, fake, _printed = self._run(
+            ui, state=state, fake=FakeDisksRunner(parted_text=PARTED_PRINT_5))
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(state.data["disks"]["executed"])
+        self.assertEqual(fake.run_calls, state.data["disks"]["plan"])
+        self.assertLess(fake.run_calls.index(["modprobe", "dm_crypt"]),
+                        fake.run_calls.index(["cryptsetup", "luksFormat", "/dev/sda4"]))
+        # Each luksOpen is immediately followed by a mapper-exists check,
+        # before the mkfs on that mapper device.
+        for name, device in (("home", "/dev/sda4"), ("root", "/dev/sda5")):
+            open_idx = fake.events.index(
+                ("run", ["cryptsetup", "luksOpen", device, name]))
+            self.assertEqual(fake.events[open_idx + 1],
+                             ("capture", ["test", "-e", f"/dev/mapper/{name}"]))
+        self.assertIn(["mkfs.xfs", "/dev/mapper/home"], fake.run_calls)
+        self.assertIn(["mkfs.xfs", "/dev/mapper/root"], fake.run_calls)
+
+    def test_failure_stops_at_failed_stage(self):
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        state = State()
+        result, fake, _printed = self._run(
+            ui, state=state,
+            fake=FakeDisksRunner(run_rc={("mkfs.xfs", "/dev/sda4"): 1}))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(fake.run_calls[-1], ["mkfs.xfs", "/dev/sda4"])
+        self.assertFalse(any(cmd[0] == "mount" for cmd in fake.run_calls))
+        self.assertIn("filesystems", result.summary)
+        self.assertIn("mkfs.xfs /dev/sda4", result.summary)
+        self.assertNotIn("disks", state.data)
+
+    def test_wipefs_failure_stops_immediately(self):
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        result, fake, _printed = self._run(
+            ui, fake=FakeDisksRunner(run_rc={("wipefs", "-a", "/dev/sda"): 2}))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(fake.run_calls, [["wipefs", "-a", "/dev/sda"]])
+        self.assertEqual(fake.capture_calls, [])
+        self.assertIn("partitioning", result.summary)
+        self.assertIn("wipefs", result.summary)
+
+    def test_failed_redo_clears_preseeded_executed_claim(self):
+        # Pre-seed a stale executed:true (e.g. from a previous run),
+        # then fail the first plan command: execution started, so the
+        # stale claim must be dropped and must not survive the failure.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        state = State()
+        state.data["disks"] = {"manual": False, "disk": "sda",
+                               "layout": {}, "plan": [["wipefs", "-a", "/dev/sda"]],
+                               "executed": True}
+        result, fake, _printed = self._run(
+            ui, state=state,
+            fake=FakeDisksRunner(run_rc={("wipefs", "-a", "/dev/sda"): 2}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(fake.run_calls, [["wipefs", "-a", "/dev/sda"]])
+        self.assertIn("disks", state.data)
+        self.assertNotIn("executed", state.data["disks"])
+        self.assertIsNot(state.data["disks"].get("executed"), True)
+
+    def test_partition_count_mismatch_stops_before_swap(self):
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        state = State()
+        result, fake, _printed = self._run(
+            ui, state=state, fake=FakeDisksRunner(parted_text=PARTED_PRINT_3))
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(any(cmd[0] in ("mkswap", "swapon") for cmd in fake.run_calls))
+        self.assertIn("partition verification", result.summary)
+        self.assertIn("Expected 4", result.summary)
+        self.assertIn("found 3", result.summary)
+        self.assertNotIn("disks", state.data)
+
+    def test_mount_verification_failure(self):
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        state = State()
+        result, fake, _printed = self._run(
+            ui, state=state,
+            fake=FakeDisksRunner(mountpoint_rc={"/mnt/gentoo/boot": 1}))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(fake.run_calls, self._expected_plain_plan())  # mounts ran
+        self.assertIn("mount verification", result.summary)
+        self.assertIn("/mnt/gentoo/boot", result.summary)
+        self.assertNotIn("disks", state.data)
+
+    def test_mapper_missing_after_luksOpen_fails(self):
+        # Encrypt (5) only, no /home; Finalize; Yes.
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0)])
+        state = State()
+        result, fake, _printed = self._run(
+            ui, state=state,
+            fake=FakeDisksRunner(mapper_rc={"/dev/mapper/root": 1}))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(fake.run_calls[-1],
+                         ["cryptsetup", "luksOpen", "/dev/sda4", "root"])
+        self.assertNotIn(["mkfs.xfs", "/dev/mapper/root"], fake.run_calls)
+        self.assertIn("encryption verification", result.summary)
+        self.assertNotIn("disks", state.data)
+
+    def test_dry_run_finalize_executes_nothing_and_returns_rc1(self):
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        state = State()
+        fake = FakeDisksRunner()
+        with unittest.mock.patch.object(runner.subprocess, "run") as sub_run, \
+                unittest.mock.patch.object(runner.subprocess, "Popen") as popen:
+            result, fake, printed = self._run(ui, state=state, fake=fake,
+                                              dry_run=True)
+        sub_run.assert_not_called()
+        popen.assert_not_called()
+        self.assertEqual(fake.events, [])  # no run_command / capture_command at all
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.dry_run)
+        self.assertIn("[dry-run]", result.summary)
+        self.assertIn("Nothing was executed", result.summary)
+        self.assertIn("1. wipefs", printed)
+        self.assertNotIn("disks", state.data)
+
+    def test_execute_plan_refuses_to_run_in_dry_run(self):
+        # Direct call (bypassing the editor's dry-run branch) must
+        # refuse: rc 1, no runner calls, no executed claim recorded.
+        disk = make_disk()
+        layout = default_layout(disk, parse_meminfo_kib(MEMINFO_16G))
+        plan = build_plan(disk, layout)
+        state = State()
+        fake = FakeDisksRunner()
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command):
+            result = self._step()._execute_plan(
+                make_ctx(tmp, FakeDisksUI([]), dry_run=True, state=state),
+                disk, layout, plan)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.dry_run)
+        self.assertIn("[dry-run]", result.summary)
+        self.assertEqual(fake.events, [])
+        self.assertNotIn("disks", state.data)
+
+    def test_verify_helpers_refuse_to_run_in_dry_run(self):
+        fake = FakeDisksRunner()
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command):
+            ctx = make_ctx(tmp, FakeDisksUI([]), dry_run=True, state=State())
+            step = self._step()
+            failures = [
+                step._verify_partition_count(ctx, make_disk(), 4),
+                step._verify_mapper(ctx, "root"),
+                step._verify_mounts(ctx, ["/mnt/gentoo", "/mnt/gentoo/efi"]),
+            ]
+        self.assertEqual(fake.events, [])
+        for failure in failures:
+            self.assertIsNotNone(failure)
+            self.assertEqual(failure.returncode, 1)
+            self.assertTrue(failure.dry_run)
+            self.assertIn("[dry-run]", failure.summary)
+
+    def test_preview_notice_shown_on_entry_for_4a_state(self):
+        state = State()
+        state.data["disks"] = {"manual": False, "disk": "sda",
+                               "layout": {}, "plan": []}
+        ui = FakeDisksUI([SEL(3)])  # one disk: Exit is index 3
+        self._run(ui, state=state)
+        info = ui.menus_seen[0][2]
+        self.assertTrue(any("executed nothing" in line
+                            and "Finalize will now execute" in line
+                            for line in info), info)
+
+    def test_preview_notice_shown_when_executed_explicitly_false(self):
+        state = State()
+        state.data["disks"] = {"manual": False, "disk": "sda",
+                               "layout": {}, "plan": [], "executed": False}
+        ui = FakeDisksUI([SEL(3)])  # one disk: Exit is index 3
+        self._run(ui, state=state)
+        info = ui.menus_seen[0][2]
+        self.assertTrue(any("executed nothing" in line
+                            and "Finalize will now execute" in line
+                            for line in info), info)
+
+    def test_no_preview_notice_when_executed_or_manual(self):
+        for disks_state in ({"manual": False, "executed": True},
+                            {"manual": True}):
+            with self.subTest(disks_state=disks_state):
+                state = State()
+                state.data["disks"] = dict(disks_state)
+                ui = FakeDisksUI([SEL(3)])
+                self._run(ui, state=state)
+                self.assertFalse(any("previewed" in line
+                                     for line in ui.menus_seen[0][2]))
 
 
 class TestManualPath(unittest.TestCase):
