@@ -14,11 +14,10 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4 (Preparing the disks) — drafted in two
-  parts (4a plan/editor, no destructive execution; 4b execute),
-  awaiting lead approval.
-- **Next step:** lead confirms the open decisions in Round 4; then
-  manager delegates a coder for 4a first.
+- **Current round:** Round 4 (Preparing the disks) — **finalised**,
+  coder starting on **4a** (plan/editor only).
+- **Next step:** 4a coder → reviewer → manager final check, commit,
+  push `dev`. Then 4b (execute) as a separate, lead-VM-tested round.
 - **Releases:** none.
 
 ## Releases
@@ -360,7 +359,7 @@ implemented until the lead agrees.
 
 ## Round 4 — Preparing the disks
 
-- Status: **proposed** (awaiting lead approval, 2026-12-31)
+- Status: **finalised** (2026-12-31) — 4a coder starting.
 - Handbook section(s): Handbook:AMD64/Installation/Disks
   ("Partitioning the disk with GPT for UEFI", "Creating file systems",
   "Mounting the root partition").
@@ -391,30 +390,40 @@ implemented until the lead agrees.
     installer):** before dropping to a shell, print a clear banner
     telling the user to type `exit` to return to the installer, so it
     never looks like a crash.
-  - Open decisions (manager proposals in brackets):
-    1. Split into **4a** (drive list + layout editor + plan, no
-       destructive execution) and **4b** (partition/format/encrypt/
-       mount, destructive, lead-tested in a VM first)? [Propose: yes.]
-    2. Default path also **mounts** `/`, `/efi`, `/boot`, `/home` under
-       `/mnt/gentoo` and activates swap (`swapon`)? [Propose: yes —
-       the handbook's Disks section ends with mounting.]
-    3. Encryption passphrase: prompted on the real terminal (suspended
-       TUI) via `cryptsetup`, never stored; same passphrase for both
-       volumes or separate? [Propose: same passphrase for both — one
-       prompt, simpler; record encryption in state for the later
-       kernel/initramfs and fstab rounds.]
-    4. Swap default of half RAM uncapped (31 GiB on the lead's 62 GiB
-       machine) or capped? [Propose: uncapped but clearly shown and
-       editable, with "none" one key away.]
-    5. `mkfs.xfs` plain, or handbook's `-c options=/usr/share/xfsprogs/
-       mkfs/lts_*.conf` form? [Propose: plain `mkfs.xfs` / `mkfs.btrfs`
-       — no version-specific path to break.]
-    6. Manual completion records `manual: true` in state and later
-       steps must tolerate not knowing the layout? [Propose: yes for
-       now; revisit when stage-file/fstab rounds arrive.]
+  - Split (lead, 2026-12-31): **4a** = drive list + layout editor +
+    plan preview, no destructive execution. **4b** = execute the
+    approved plan. The lead tests 4b himself in a VM and reports back
+    for potential fixes; **destructive commands are never tested by
+    workers or the manager** — a mistake there could be fatal to his
+    system.
+  - Mounting (lead, 2026-12-31): root first to `/mnt/gentoo`, then
+    create `efi`, `boot`, `home` under it, then mount the additional
+    partitions. If encrypted, `/dev/mapper/root` is formatted and
+    mounted to `/mnt/gentoo`. Swap is activated **before** chrooting
+    (handbook order: `swapon` in the live environment, then mounting,
+    then stage/chroot). `arch-chroot` is available on the Gentoo live
+    media.
+  - Encryption passphrase (lead, 2026-12-31): the user wants the same
+    passphrase for both volumes if `/home` is enabled, but
+    `cryptsetup` running on the real terminal will prompt for each
+    volume anyway. **Reminder for later rounds:** `sys-fs/cryptsetup`
+    (and `sys-fs/btrfs-progs` if btrfs is used) must be installed
+    *inside the chroot* before the initramfs is created, and an
+    initramfs must be built to decrypt/mount the encrypted root.
+    Encryption is recorded in state; the manager must remind the lead
+    at the stage/base/kernel rounds.
+  - Swap default (lead, 2026-12-31): RAM ≤ 8 GiB → swap = RAM;
+    RAM > 8 GiB → swap = half of RAM. The user can set their own size
+    or disable swap. If swap is disabled, a swap *file* may be offered
+    later in "Finalizing" — **on hold** until then.
+  - `mkfs.xfs` / `mkfs.btrfs` plain (lead, 2026-12-31).
+  - Manual completion (lead, 2026-12-31): records `manual: true` in
+    state and later steps tolerate not knowing the layout. **The
+    manager must remind the lead at later steps** whenever a manual
+    disk config is active and action is needed (e.g. stage, fstab).
 - Goal (4a): drive selection, editable layout menu, plan generation
   and dry-run preview — with zero destructive execution. (4b: execute
-  the approved plan exactly as previewed.)
+  the approved plan exactly as previewed, lead-VM-tested.)
 - Tasks 4a:
   1. Drive list: parse `lsblk -J` (whole disks only: name, size,
      model, serial, existing partitions) with pure, fixture-tested
@@ -426,11 +435,16 @@ implemented until the lead agrees.
      is computed as the remainder. Validation: sizes fit the disk,
      `/home` needs a size when enabled.
   3. RAM detection for the swap default (parse `/proc/meminfo`
-     `MemTotal`, fixture-tested).
+     `MemTotal`, fixture-tested): ≤ 8 GiB → swap = RAM; > 8 GiB →
+     half of RAM. User can override or disable.
   4. Plan builder: pure function from (disk, layout) → ordered list of
-     commands (GPT wipe + partitions with types, `mkfs.*`, optional
-     `cryptsetup` open + `mkfs` on `/dev/mapper/*`, mounts, `swapon`).
-     Finalize shows the full plan and requires confirmation.
+     commands in handbook order (GPT wipe + partitions with types,
+     `mkswap` + `swapon`, optional `cryptsetup luksFormat`/`luksOpen`
+     + `mkfs` on `/dev/mapper/*`, `mkfs.*` for the rest, `mkdir`
+     `/mnt/gentoo` + mount root, `mkdir /mnt/gentoo/{efi,boot,home}`,
+     mount additional partitions). Finalize shows the full plan and
+     requires confirmation. 4a only *builds* the plan — it never runs
+     it.
   5. Shell-escape banner: `runner.run_shell` prints the "type `exit`
      to return to the installer" banner before spawning the shell.
   6. Manual path: step screen offers "Do it manually" → shell escape;
@@ -443,10 +457,13 @@ implemented until the lead agrees.
   1. Execute the finalized plan via the runner (TUI suspended),
      verifying each stage (`fdisk -l` after partitioning, etc.),
      stopping on first failure with retry/back/shell options.
+     `swapon` before mounting; root mounted before the
+     `efi`/`boot`/`home` subfolders are created and mounted.
   2. Encryption: passphrase prompted on the real terminal by
      `cryptsetup luksFormat` (never typed into the TUI, never stored).
   3. Tests remain simulation-only; real execution is lead-only, in a
-     VM first, then real hardware.
+     VM first, then real hardware — and the lead reports back so the
+     manager can fix anything that does not work.
 - Safety / critical commands: **4a: none** (read-only `lsblk`,
   `/proc/meminfo`). **4b: destructive** — `fdisk`, `mkfs.*`, `mkswap`,
   `cryptsetup`, `mount`, `swapon`. Workers must simulate 4b entirely
@@ -470,6 +487,8 @@ _(None yet. Manager records suggestions here; the lead decides.)_
 - **Wi-Fi option for "Configure the network"** (lead, 2026-12-31):
   Round 3 assumes an ethernet cable. A Wi-Fi option (e.g. via `nmtui`)
   comes later.
+- **Swap file when swap partition is disabled** (lead, 2026-12-31):
+  may be offered later in "Finalizing". On hold until then.
 
 ## Lessons learned
 
