@@ -22,10 +22,12 @@ class PlaceholderStep(Step):
             f"(no commands executed)"
         )
         # Suspend so a dry-run notice prints on the real terminal; in a
-        # normal run this only writes the marker log.
+        # normal run this only writes the marker to this step's single
+        # log file (opened once per step run, never per command).
         with ctx.suspended():
             return runner.log_message(
-                marker, log_dir=ctx.log_dir, dry_run=ctx.dry_run,
+                marker, log_path=runner.ensure_step_log(ctx, self.id),
+                dry_run=ctx.dry_run,
                 command=[self.id],
             )
 

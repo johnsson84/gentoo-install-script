@@ -20,8 +20,8 @@ Execution stops at the first failing command or failed verification;
 and ``executed: true`` only after phase 2 succeeds. Retry re-runs
 the whole step and Finalize re-executes from the start (re-confirmed)
 -- there is no partial-resume. ``--dry-run`` Finalize shows only the
-layout summary and executes nothing, returning rc 1. Destructive
-execution is lead-VM-tested only;
+layout summary and phase 1 commands and executes nothing, returning rc
+1. Destructive execution is lead-VM-tested only;
 tests simulate ``runner`` entirely.
 The manual path drops to a shell (banner via :func:`runner.run_shell`)
 and, on return, asks whether to mark the step finished; confirming
@@ -642,6 +642,18 @@ def layout_summary_lines(disk: Disk, layout: DiskLayout, plan: list[list[str]]) 
     ]
 
 
+def command_list_lines(header: str, commands: list[list[str]]) -> list[str]:
+    """Numbered, indented rendering of ``commands`` under ``header``.
+
+    Pure: shown on the Finalize confirmation (phase 1 commands) and on
+    the intermediate Mount now menu (phase 2 commands), so the user
+    sees exactly what will run before committing to it.
+    """
+    return ([header]
+            + [f"  {index}. {shlex.join(cmd)}"
+               for index, cmd in enumerate(commands, start=1)])
+
+
 def split_plan(plan: list[list[str]]) -> tuple[list[list[str]], list[list[str]]]:
     """Split ``plan`` into (phase 1, phase 2).
 
@@ -697,7 +709,7 @@ class DisksStep(Step):
             except Exception as exc:  # injected source failed: show, don't crash
                 return [], f"Disk listing failed: {exc}"
         capture = runner.capture_command(
-            LSBLK_CMD, log_dir=ctx.log_dir, dry_run=ctx.dry_run,
+            LSBLK_CMD, log_path=self._log_path(ctx), dry_run=ctx.dry_run,
             suspend=ctx.suspended)
         if capture.returncode != 0:
             return [], (f"'lsblk -J' exited with {capture.returncode}; "
@@ -740,9 +752,21 @@ class DisksStep(Step):
 
     # -- result / state helpers --------------------------------------------
 
+    @staticmethod
+    def _log_path(ctx: StepContext) -> Path:
+        """This step run's single log file (``disks-<timestamp>.log``).
+
+        The wizard opens it once per step run; direct invocations get
+        one opened and cached on the context
+        (:func:`runner.ensure_step_log`). Every command, verification
+        and message of the step appends to it -- there are no
+        per-command log files.
+        """
+        return runner.ensure_step_log(ctx, "disks")
+
     def _result(self, ctx: StepContext, *, returncode: int, message: str,
                 summary: str | None) -> RunResult:
-        base = runner.log_message(message, log_dir=ctx.log_dir,
+        base = runner.log_message(message, log_path=self._log_path(ctx),
                                   dry_run=ctx.dry_run, command=[self.id])
         return RunResult(command=base.command, returncode=returncode,
                          log_path=base.log_path, dry_run=ctx.dry_run,
@@ -859,7 +883,7 @@ class DisksStep(Step):
             return self._dry_run_verification_failure(
                 ctx, stage="partition verification", command=command)
         capture = runner.capture_command(
-            command, log_dir=ctx.log_dir, dry_run=False,
+            command, log_path=self._log_path(ctx), dry_run=False,
             suspend=ctx.suspended)
         if capture.returncode != 0:
             return self._execution_failure(
@@ -883,7 +907,7 @@ class DisksStep(Step):
             return self._dry_run_verification_failure(
                 ctx, stage="encryption verification", command=command)
         capture = runner.capture_command(
-            command, log_dir=ctx.log_dir, dry_run=False,
+            command, log_path=self._log_path(ctx), dry_run=False,
             suspend=ctx.suspended)
         if capture.returncode != 0:
             return self._execution_failure(
@@ -906,7 +930,7 @@ class DisksStep(Step):
         for mountpoint in mountpoints:
             command = ["mountpoint", "-q", mountpoint]
             capture = runner.capture_command(
-                command, log_dir=ctx.log_dir, dry_run=False,
+                command, log_path=self._log_path(ctx), dry_run=False,
                 suspend=ctx.suspended)
             if capture.returncode != 0:
                 return self._execution_failure(
@@ -949,7 +973,7 @@ class DisksStep(Step):
                 continue
             command = ["swapoff", device]
             result = runner.run_command(
-                list(command), log_dir=ctx.log_dir, dry_run=False,
+                list(command), log_path=self._log_path(ctx), dry_run=False,
                 suspend=ctx.suspended)
             if result.returncode != 0:
                 return self._execution_failure(
@@ -959,7 +983,7 @@ class DisksStep(Step):
                            "from a previous run; execution stopped "
                            "before partitioning.")
         capture = runner.capture_command(
-            ["mount"], log_dir=ctx.log_dir, dry_run=False,
+            ["mount"], log_path=self._log_path(ctx), dry_run=False,
             suspend=ctx.suspended)
         if capture.returncode != 0:
             return self._execution_failure(
@@ -970,7 +994,7 @@ class DisksStep(Step):
         for mountpoint in parse_preflight_unmounts(capture.stdout, disk):
             command = ["umount", mountpoint]
             result = runner.run_command(
-                list(command), log_dir=ctx.log_dir, dry_run=False,
+                list(command), log_path=self._log_path(ctx), dry_run=False,
                 suspend=ctx.suspended)
             if result.returncode != 0:
                 return self._execution_failure(
@@ -982,13 +1006,13 @@ class DisksStep(Step):
         for name in ("root", "home"):
             check = ["test", "-e", f"/dev/mapper/{name}"]
             capture = runner.capture_command(
-                check, log_dir=ctx.log_dir, dry_run=False,
+                check, log_path=self._log_path(ctx), dry_run=False,
                 suspend=ctx.suspended)
             if capture.returncode != 0:
                 continue  # mapper not open: nothing to close
             command = ["cryptsetup", "close", name]
             result = runner.run_command(
-                list(command), log_dir=ctx.log_dir, dry_run=False,
+                list(command), log_path=self._log_path(ctx), dry_run=False,
                 suspend=ctx.suspended)
             if result.returncode != 0:
                 return self._execution_failure(
@@ -1017,7 +1041,7 @@ class DisksStep(Step):
         partitioning_end = partitioning_indices[-1] if partitioning_indices else -1
         for index, command in enumerate(phase1):
             result = runner.run_command(
-                list(command), log_dir=ctx.log_dir, dry_run=False,
+                list(command), log_path=self._log_path(ctx), dry_run=False,
                 suspend=ctx.suspended,
                 announce=self._announce_for(command))
             if result.returncode != 0:
@@ -1045,7 +1069,7 @@ class DisksStep(Step):
         mounts_done = 0
         for command in phase2:
             result = runner.run_command(
-                list(command), log_dir=ctx.log_dir, dry_run=False,
+                list(command), log_path=self._log_path(ctx), dry_run=False,
                 suspend=ctx.suspended,
                 announce=self._announce_for(command))
             if result.returncode != 0:
@@ -1066,12 +1090,16 @@ class DisksStep(Step):
                         return failure
         return None
 
-    def _intermediate_menu(self, ctx: StepContext, disk: Disk) -> str:
+    def _intermediate_menu(self, ctx: StepContext, disk: Disk,
+                           phase2: list[list[str]]) -> str:
         """Menu shown after phase 1: mount / back / shell / quit.
 
-        Returns ``"mount"``, ``"back"`` or ``"quit"``. Shell
-        escapes re-show the menu. Without a UI, proceed to mounting
-        (direct ``_execute_plan`` callers in tests).
+        The info lines keep the "Phase 1 complete..." record and list
+        the phase 2 commands (``luksOpen`` -> encrypted ``mkfs`` ->
+        ``mkdir`` -> mounts), so "Mount now" commits to exactly what
+        is shown. Returns ``"mount"``, ``"back"`` or ``"quit"``.
+        Shell escapes re-show the menu. Without a UI, proceed to
+        mounting (direct ``_execute_plan`` callers in tests).
         """
         if getattr(ctx, "ui", None) is None:
             return "mount"
@@ -1083,6 +1111,8 @@ class DisksStep(Step):
             "editor without recording executed (LUKS containers stay "
             "unformatted).",
         ]
+        info.extend(command_list_lines(
+            "Mount now will run these commands:", phase2))
         while True:
             outcome = ctx.ui.show_menu(
                 (), "Mount now?", ["Mount now", "Back to partitioning",
@@ -1151,7 +1181,7 @@ class DisksStep(Step):
             "layout": layout_to_dict(disk, layout),
             "plan": [list(cmd) for cmd in plan], "partitioned": True,
         })
-        choice = self._intermediate_menu(ctx, disk)
+        choice = self._intermediate_menu(ctx, disk, phase2)
         if choice == "back":
             return self._result(
                 ctx, returncode=1,
@@ -1485,15 +1515,19 @@ class DisksStep(Step):
                     # Finalize is just Yes/No, with the layout summary
                     # in the confirmation detail.
                     summary_lines = layout_summary_lines(disk, layout, plan)
+                    phase1, _phase2 = split_plan(plan)
+                    command_lines = command_list_lines(
+                        "Phase 1 commands (wipe, partition, swap, "
+                        "LUKS format, unencrypted filesystems):", phase1)
                     if ctx.dry_run:
-                        detail_lines = summary_lines + [
+                        detail_lines = summary_lines + command_lines + [
                             "[dry-run] Finalize in dry-run mode executes "
-                            "nothing -- the layout summary above is all "
-                            "that is shown; the step will not be marked "
-                            "completed.",
+                            "nothing -- the layout summary and phase 1 "
+                            "commands above are all that is shown; the "
+                            "step will not be marked completed.",
                         ]
                     else:
-                        detail_lines = summary_lines + [
+                        detail_lines = summary_lines + command_lines + [
                             f"Confirming WIPES /dev/{disk.name} and "
                             "executes every command on the real terminal. "
                             "If encrypting, cryptsetup prompts for the "
@@ -1571,6 +1605,7 @@ __all__ = [
     "PartitionSpec",
     "DisksStep",
     "build_plan",
+    "command_list_lines",
     "default_layout",
     "is_partition_of_disk",
     "drive_menu_item",

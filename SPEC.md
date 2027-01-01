@@ -15,12 +15,18 @@ A new manager session should be able to pick up from this file alone.
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
 - **Current round:** Round 4, task 4 (commands on screens + one log
-  per step) — **finalised**, coder starting. Fresh max-3 loop; the
+  per step) — **pushed** (2027-01-01), **awaiting the lead's live
+  check**. Not done until the lead confirms. Fresh max-3 loop; the
   lead agreed the design 2027-01-01.
   (Workflow clarified 2026-12-31: a lead report is discussion, not a
   go-ahead; a fix starts a new task within the same round, fresh
   max-3 loop, only on explicit go-ahead.)
-- **Next step:** lead tests 4b in a VM and reports back. Then
+- **Open questions for the lead after the live check:** (1) should
+  explicit "phase 1 complete / phase 2 starting" markers be written
+  into the step log? (2) should the **finish screen** (end of the
+  whole install) also get a View log item? — task 4's decision text
+  mentions "result/finish screens" but only the result screen has it.
+- **Next step:** lead live-checks task 4 and reports back. Then
   "The stage file" (Round 5). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
@@ -655,9 +661,9 @@ implemented until the lead agrees.
 
 ### Round 4 — task 4: commands on screens + one log per step
 
-- Status: **finalised** (2027-01-01) — coder starting. Lead's live
-  check of task 3 confirmed it works; this is a new task within
-  Round 4 with a fresh max-3 loop.
+- Status: **pushed** (2027-01-01), awaiting the lead's live check.
+  The lead's live check of task 3 confirmed it works; this is a new
+  task within Round 4 with a fresh max-3 loop.
 - Lead decisions (2027-01-01):
   - **Finalize confirmation** shows the plan/layout summary *and* the
     **phase 1 commands** underneath (wipe → partition → swap →
@@ -686,6 +692,33 @@ implemented until the lead agrees.
      log receives everything in order, no per-command files created,
      View log uses the step log, network step logs, dry-run clean.
 - Safety: simulated only. The lead live-checks after the push.
+- Implementation notes: `runner.StepLog` opens one
+  `<step>-<timestamp>.log` per step run (wizard `_run_step` passes it
+  via `StepContext.step_log`); `run_command`/`capture_command`/
+  `log_message` take a required `log_path` and append
+  (`>>> command`, timestamp, output, `# exit code: N`); per-command
+  `log_path_for` removed; `RunResult.log_path` is the step log, so
+  View log pages it (ui.py unchanged). `disks.py` gains pure
+  `command_list_lines()`; Finalize confirmation = layout summary →
+  phase 1 commands → Yes/No; intermediate menu adds "Mount now will
+  run these commands:" with the phase 2 list. Network step and
+  placeholders use the step log. Dry-run appends notices, executes
+  nothing. 243 tests (+16).
+- Coder judgment calls (flagged, accepted): phase 1 commands also
+  shown in dry-run Finalize confirmation; runner API `log_dir=` →
+  required `log_path=` (internal only); `_intermediate_menu` takes
+  `phase2`; test_install log-count 4 → 1 (consequence of removing
+  per-command logs).
+- Review verdict: **PASS** (2027-01-01, first attempt) — SPEC
+  compliance, scope, rules, test quality and regressions all
+  verified. Two MINOR findings (not blockers): (1) no explicit
+  phase-boundary marker in the step log after phase 1 success —
+  raised with the lead as an open question; (2) wizard opens the
+  step log unconditionally, so an unwritable logs dir now raises
+  OSError at step start (extends the known Round 1 minor).
+- Manager final check: **passed** (2027-01-01) — 243 tests OK;
+  AGENTS.md/SPEC.md/README.md untouched by workers; dev artifacts
+  cleaned; nothing destructive executed.
 
 ---
 

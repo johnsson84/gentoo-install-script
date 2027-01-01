@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import shlex
 import sys
 import tempfile
 import unittest
@@ -15,8 +16,9 @@ from gentoo_install.state import State  # noqa: E402
 from gentoo_install.steps.disks import (  # noqa: E402
     BACK_TO_PARTITIONING_SUMMARY, BOOT_SIZE_MIB, Disk, DisksStep, DiskLayout,
     EFI_SIZE_MIB, LSBLK_CMD, LUKS_FORMAT_ANNOUNCE, LUKS_OPEN_ANNOUNCE,
-    PartitionInfo, PartitionSpec, build_plan, default_layout, drive_menu_item,
-    format_plan, is_partition_of_disk, layout_summary_lines, parse_lsblk_json,
+    PartitionInfo, PartitionSpec, build_plan, command_list_lines,
+    default_layout, drive_menu_item, format_plan, is_partition_of_disk,
+    layout_summary_lines, parse_lsblk_json,
     parse_meminfo_kib, parse_mounted_for_disk, parse_mounted_under,
     parse_parted_partition_count, parse_preflight_unmounts, parse_swaps,
     parse_size_mib, parted_print_command, partition_device, root_size_mib,
@@ -129,10 +131,13 @@ class FakeDisksRunner:
         self._open_mappers = set(initial_mappers)
         self.events = []
         self.announces = []  # (command, announce) per run_command call
+        self.log_paths = []  # step log path per run_command/capture_command
 
-    @staticmethod
-    def _log(log_dir):
-        return Path(log_dir) / "fake.log"
+    def _log(self, kwargs):
+        """The step log path this call was given (recorded for tests)."""
+        path = Path(kwargs["log_path"])
+        self.log_paths.append(path)
+        return path
 
     def run_command(self, argv, **kwargs):
         command = list(argv)
@@ -144,7 +149,7 @@ class FakeDisksRunner:
             self._open_mappers.discard(command[2])
         return RunResult(command=command,
                          returncode=self.run_rc.get(tuple(command), 0),
-                         log_path=self._log(kwargs["log_dir"]),
+                         log_path=self._log(kwargs),
                          dry_run=kwargs.get("dry_run", False))
 
     def capture_command(self, argv, **kwargs):
@@ -165,7 +170,7 @@ class FakeDisksRunner:
         elif command[0] == "mountpoint" and len(command) >= 3:
             rc = self.mountpoint_rc.get(command[2], rc)
         return CaptureResult(command=command, returncode=rc, stdout=stdout,
-                             stderr="", log_path=self._log(kwargs["log_dir"]),
+                             stderr="", log_path=self._log(kwargs),
                              dry_run=kwargs.get("dry_run", False))
 
     @property
@@ -992,6 +997,142 @@ class TestExecution(unittest.TestCase):
         for expected in ("Disk: /dev/sda", "/efi:", "/boot:", "swap:",
                          "/home:", "/:", "Encrypt?: no", f"Commands: {len(plan)}"):
             self.assertIn(expected, lines)
+
+    def test_command_list_lines_numbers_commands(self):
+        lines = command_list_lines("Phase 1 commands:",
+                                   [["wipefs", "-a", "/dev/sda"],
+                                    ["mkswap", "/dev/sda3"]])
+        self.assertEqual(lines, [
+            "Phase 1 commands:",
+            "  1. wipefs -a /dev/sda",
+            "  2. mkswap /dev/sda3",
+        ])
+
+    def _encrypted_plan(self):
+        disk = make_disk()
+        layout = default_layout(disk, parse_meminfo_kib(MEMINFO_16G))
+        layout.encrypt = True
+        return build_plan(disk, layout)
+
+    def test_finalize_confirmation_lists_phase1_commands(self):
+        # Round 4 task 4: the Finalize confirmation carries the layout
+        # summary AND the phase 1 command list (wipe -> partition ->
+        # swap -> luksFormat -> unencrypted mkfs), never phase 2.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        result, _fake, _printed = self._run(ui, state=State())
+        self.assertEqual(result.returncode, 0)
+        confirm_info = "\n".join(ui.menus_seen[2][2])
+        # Layout summary is still there, above the command list...
+        self.assertIn("Disk: /dev/sda", confirm_info)
+        phase1, phase2 = split_plan(self._expected_plain_plan())
+        self.assertIn("Phase 1 commands", confirm_info)
+        positions = []
+        for index, cmd in enumerate(phase1):
+            line = f"  {index + 1}. " + shlex.join(cmd)
+            positions.append(confirm_info.index(line))
+        self.assertEqual(positions, sorted(positions))
+        # ...under the layout summary, before the Yes/No prompt.
+        self.assertLess(confirm_info.index("Disk: /dev/sda"), positions[0])
+        # Phase 2 commands (mkdir/mounts) are NOT on the confirmation.
+        for cmd in phase2:
+            self.assertNotIn(shlex.join(cmd), confirm_info)
+
+    def test_finalize_confirmation_lists_encrypted_phase1_commands(self):
+        # Encrypting: phase 1 ends at luksFormat + unencrypted mkfs --
+        # no luksOpen, no mapper mkfs on the confirmation.
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
+        result, _fake, _printed = self._run(
+            ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
+        self.assertEqual(result.returncode, 0)
+        confirm_info = "\n".join(ui.menus_seen[3][2])
+        phase1, phase2 = split_plan(self._encrypted_plan())
+        for cmd in phase1:
+            self.assertIn(shlex.join(cmd), confirm_info)
+        self.assertIn("cryptsetup luksFormat /dev/sda4", confirm_info)
+        for cmd in phase2:
+            self.assertNotIn(shlex.join(cmd), confirm_info)
+
+    def test_intermediate_menu_lists_phase2_commands(self):
+        # The intermediate menu keeps the "Phase 1 complete..." info
+        # and adds the phase 2 command list, so "Mount now" commits to
+        # exactly what is shown.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        result, _fake, _printed = self._run(ui, state=State())
+        self.assertEqual(result.returncode, 0)
+        info = "\n".join(ui.menus_seen[3][2])
+        self.assertIn("Phase 1 complete for /dev/sda", info)
+        self.assertIn("Mount now will run these commands:", info)
+        _phase1, phase2 = split_plan(self._expected_plain_plan())
+        for index, cmd in enumerate(phase2):
+            self.assertIn(f"  {index + 1}. " + shlex.join(cmd), info)
+        # Phase 1 commands are not repeated on the intermediate menu.
+        for cmd in self._expected_plain_plan():
+            if cmd[0] in ("wipefs", "parted", "mkswap", "swapon"):
+                self.assertNotIn(shlex.join(cmd), info)
+
+    def test_intermediate_menu_lists_encrypted_phase2_commands(self):
+        # Encrypting: phase 2 starts with luksOpen, then the encrypted
+        # mkfs on the mapper devices, then mkdir/mounts.
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
+        result, _fake, _printed = self._run(
+            ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
+        self.assertEqual(result.returncode, 0)
+        info = "\n".join(ui.menus_seen[4][2])
+        self.assertIn("Phase 1 complete for /dev/sda", info)
+        _phase1, phase2 = split_plan(self._encrypted_plan())
+        for index, cmd in enumerate(phase2):
+            self.assertIn(f"  {index + 1}. " + shlex.join(cmd), info)
+        self.assertIn("cryptsetup luksOpen /dev/sda4 root", info)
+        self.assertIn("mkfs.xfs /dev/mapper/root", info)
+
+    def test_whole_step_run_shares_one_step_log(self):
+        # Round 4 task 4: one log per step run -- every runner call of
+        # the disks step gets the same disks-<timestamp>.log, the file
+        # exists, no per-command files are created, and the result's
+        # log_path (what View log pages) is the step log.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        fake = FakeDisksRunner()
+        # Run inline so the log files are still there for inspection
+        # (self._run deletes its temp dir on return).
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = self._step().run(
+                make_ctx(tmp, ui, state=State(), dry_run=False))
+            self.assertEqual(result.returncode, 0)
+            self.assertTrue(fake.log_paths)
+            self.assertEqual(set(fake.log_paths), {fake.log_paths[0]})
+            step_log = fake.log_paths[0]
+            self.assertTrue(step_log.name.startswith("disks-"))
+            self.assertTrue(step_log.is_file())
+            self.assertEqual(result.log_path, step_log)
+            self.assertEqual([p.name for p in step_log.parent.iterdir()],
+                             [step_log.name])
+
+    def test_dry_run_writes_one_step_log_and_nothing_else(self):
+        # Dry-run stays clean: no command runs, but the dry-run notice
+        # is appended to the one step log -- and nothing else is created.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        fake = FakeDisksRunner()
+        # Run inline so the log files are still there for inspection
+        # (self._run deletes its temp dir on return).
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = self._step().run(
+                make_ctx(tmp, ui, state=State(), dry_run=True))
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(fake.events, [])  # no run_command/capture_command
+            self.assertTrue(result.log_path.name.startswith("disks-"))
+            logs = sorted(p.name for p in result.log_path.parent.glob("*.log"))
+            self.assertEqual(logs, [result.log_path.name])
+            text = result.log_path.read_text(encoding="utf-8")
+            self.assertIn("[dry-run]", text)
+        # The confirmation still shows layout summary + phase 1 commands.
+        confirm_info = "\n".join(ui.menus_seen[2][2])
+        self.assertIn("wipefs -a /dev/sda", confirm_info)
 
     def test_split_plan_unencrypted_at_first_mkdir(self):
         _d, _l, plan = TestPlanBuilder()._plan()

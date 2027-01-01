@@ -45,14 +45,18 @@ class TestInstallMain(unittest.TestCase):
             self.assertIn("[dry-run]", text)
             # Round 3: the network step is check-only; in dry-run it
             # prints (never runs) ip -brief addr, ip route and both
-            # pings -- one log per command.
+            # pings. Round 4 task 4: one log per step run -- all four
+            # notices are appended to the single network-<stamp>.log
+            # and no per-command log files exist.
             self.assertIn("[dry-run] would run: ip -brief addr", text)
             self.assertIn("[dry-run] would run: ping -c 3 -W 3 1.1.1.1", text)
             logs = list((Path(tmp) / "logs").glob("*.log"))
-            self.assertEqual(len(logs), 4)
-            all_logs = "\n".join(p.read_text() for p in logs)
+            self.assertEqual(len(logs), 1)
+            self.assertTrue(logs[0].name.startswith("network-"))
+            all_logs = logs[0].read_text()
             self.assertIn("would run: ip -brief addr", all_logs)
             self.assertIn("would run: ip route", all_logs)
+            self.assertIn("would run: ping -c 3 -W 3 1.1.1.1", all_logs)
             self.assertIn("would run: ping -c 3 -W 3 gentoo.org", all_logs)
 
     def test_restart_shows_reset_and_resumes(self):

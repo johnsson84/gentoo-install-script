@@ -146,10 +146,14 @@ class NetworkStep(Step):
 
     def run(self, ctx: StepContext) -> RunResult:
         dry_run = ctx.dry_run
+        # One log per step run: the wizard opens it (or
+        # ``ensure_step_log`` opens one for direct invocations); every
+        # check and the summary below append to this same file.
+        log_path = runner.ensure_step_log(ctx, self.id)
 
         # 1. IPv4 address on a non-loopback interface?
         addr_capture = runner.capture_command(
-            IP_ADDR_CMD, log_dir=ctx.log_dir, dry_run=dry_run,
+            IP_ADDR_CMD, log_path=log_path, dry_run=dry_run,
             suspend=ctx.suspended)
         addresses = ({} if dry_run
                      else non_loopback_addresses(
@@ -173,7 +177,7 @@ class NetworkStep(Step):
 
         # 2. Default route?
         route_capture = runner.capture_command(
-            IP_ROUTE_CMD, log_dir=ctx.log_dir, dry_run=dry_run,
+            IP_ROUTE_CMD, log_path=log_path, dry_run=dry_run,
             suspend=ctx.suspended)
         default = None if dry_run else parse_default_route(route_capture.stdout)
         if not dry_run:
@@ -193,7 +197,7 @@ class NetworkStep(Step):
 
         # 3. Internet reachable by IP? (gates the step)
         ping_result = runner.run_command(
-            PING_IP_CMD, log_dir=ctx.log_dir, dry_run=dry_run,
+            PING_IP_CMD, log_path=log_path, dry_run=dry_run,
             suspend=ctx.suspended)
         if not dry_run and ping_result.returncode != 0:
             return self._finish(ctx, ping_result, ping_result.returncode, [
@@ -205,7 +209,7 @@ class NetworkStep(Step):
 
         # 4. DNS check (warning only -- never blocks).
         dns_result = runner.run_command(
-            PING_DNS_CMD, log_dir=ctx.log_dir, dry_run=dry_run,
+            PING_DNS_CMD, log_path=log_path, dry_run=dry_run,
             suspend=ctx.suspended)
         summary: list[str] = []
         if dry_run:

@@ -40,6 +40,13 @@ class StepContext:
     own menus/prompts and record choices in ``state.data`` before the
     wizard persists it. Both default to ``None`` for backwards
     compatibility with existing three-argument constructions.
+
+    ``step_log`` is this step run's single log file (``<step>-<timestamp>
+    .log`` under ``log_dir``), opened once by the wizard in
+    :meth:`Wizard._run_step` and shared by every runner call of the step
+    (there are no per-command log files). ``None`` when a step is invoked
+    directly without a wizard; :func:`runner.ensure_step_log` then opens
+    and caches one on the context.
     """
 
     dry_run: bool
@@ -47,6 +54,7 @@ class StepContext:
     suspended: object  # Callable[[], AbstractContextManager[None]]
     ui: object = None
     state: object = None
+    step_log: Path | None = None
 
 
 class Step:
@@ -168,13 +176,14 @@ class Wizard:
 
     # -- helpers -------------------------------------------------------------
 
-    def _context(self) -> StepContext:
+    def _context(self, step_log: Path | None = None) -> StepContext:
         return StepContext(
             dry_run=self.dry_run,
             log_dir=self.log_dir,
             suspended=self.ui.suspended,
             ui=self.ui,
             state=self.state,
+            step_log=step_log,
         )
 
     def _shell_escape(self) -> None:
@@ -372,7 +381,10 @@ class Wizard:
         step), 'overview' (confirmed back from the first step), 'quit'.
         """
         self._save()  # record intent to resume at this step
-        result = step.run(self._context())
+        # One log per step run: opened here, shared by every command,
+        # verification and message of this run (no per-command files).
+        step_log = runner.StepLog(self.log_dir, step.id).open()
+        result = step.run(self._context(step_log))
         if result.returncode == 0:
             state_module.mark_completed(self.state, step.id)
             self._save()

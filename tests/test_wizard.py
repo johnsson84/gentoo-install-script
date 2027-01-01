@@ -24,9 +24,11 @@ class StubStep(Step):
         self.description = f"Description of {step_id}"
         self.returncode = returncode
         self.runs = 0
+        self.step_logs = []  # ctx.step_log per run (Round 4 task 4)
 
     def run(self, ctx: StepContext) -> RunResult:
         self.runs += 1
+        self.step_logs.append(ctx.step_log)
         return RunResult(command=[self.id], returncode=self.returncode,
                          log_path=Path("/tmp/log"), dry_run=ctx.dry_run)
 
@@ -431,6 +433,36 @@ class TestWizardFlow(unittest.TestCase):
             self.assertEqual(w.run(), 0)
             self.assertEqual(step.runs, 2)
             self.assertEqual(st.load_state(Path(tmp) / "state.json").completed, [])
+
+    def test_wizard_opens_one_step_log_per_run(self):
+        # Round 4 task 4: the wizard opens exactly one log per step run
+        # (<step>-<timestamp>.log under log_dir) and hands it to the step
+        # via the context. Two runs of the same step get two distinct
+        # files; nothing else is written to the log dir.
+        with tempfile.TemporaryDirectory() as tmp:
+            step = StubStep("flaky", returncode=3)
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview
+                       MenuResult("select", 0),  # run (fails)
+                       MenuResult("select", 0),  # run again (fails)
+                       NO,                       # result Quit declined
+                       YES],                     # result Quit confirmed
+                results=["retry", "quit", "quit"],
+            )
+            w = make_wizard([step], ui, tmp)
+            self.assertEqual(w.run(), 0)
+            self.assertEqual(step.runs, 2)
+            self.assertTrue(all(p is not None for p in step.step_logs))
+            self.assertNotEqual(step.step_logs[0], step.step_logs[1])
+            for path in step.step_logs:
+                self.assertEqual(path.parent, Path(tmp) / "logs")
+                self.assertTrue(path.name.startswith("flaky-"))
+                self.assertTrue(path.name.endswith(".log"))
+                self.assertTrue(path.is_file())
+                self.assertIn("# step: flaky", path.read_text(encoding="utf-8"))
+            logs = list((Path(tmp) / "logs").glob("*.log"))
+            self.assertEqual(sorted(p.name for p in logs),
+                             sorted(p.name for p in step.step_logs))
 
     def test_jump_back_and_redo_keeps_later_steps_completed(self):
         with tempfile.TemporaryDirectory() as tmp:

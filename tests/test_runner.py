@@ -67,7 +67,7 @@ class TestRunCommand(unittest.TestCase):
 
     def test_empty_argv_rejected(self):
         with self.assertRaises(ValueError):
-            runner.run_command([], log_dir=self._tmpdir())
+            runner.run_command([], log_path=Path(self._tmpdir()) / "step.log")
 
     def _tmpdir(self):
         return tempfile.mkdtemp()
@@ -78,7 +78,7 @@ class TestRunCommand(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 result = runner.run_command(["emerge", "sys-kernel/gentoo-sources"],
-                                            log_dir=tmp, dry_run=True)
+                                            log_path=Path(tmp) / "step.log", dry_run=True)
             popen.assert_not_called()
             self.assertEqual(result.returncode, 0)
             self.assertTrue(result.dry_run)
@@ -87,14 +87,14 @@ class TestRunCommand(unittest.TestCase):
             self.assertTrue(result.log_path.exists())
             log_text = result.log_path.read_text(encoding="utf-8")
             self.assertIn("would run: emerge", log_text)
-            self.assertIn("dry-run: true", log_text)
+            self.assertIn("nothing executed (dry-run)", log_text)
 
     def test_real_run_captures_exit_code_and_tees_output(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                result = runner.run_command(["some-tool", "--flag"], log_dir=tmp)
+                result = runner.run_command(["some-tool", "--flag"], log_path=Path(tmp) / "step.log")
             self.assertEqual(result.returncode, 3)
             self.assertFalse(result.dry_run)
             self.assertEqual(FakePopen.instances[0].command, ["some-tool", "--flag"])
@@ -116,7 +116,7 @@ class TestRunCommand(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 result = runner.run_command(["cryptsetup", "luksFormat", "/dev/sda4"],
-                                            log_dir=tmp)
+                                            log_path=Path(tmp) / "step.log")
             self.assertEqual(result.returncode, 0)
             self.assertEqual(
                 buf.getvalue(),
@@ -135,7 +135,7 @@ class TestRunCommand(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 result = runner.run_command(
-                    ["cryptsetup", "luksFormat", "/dev/sda4"], log_dir=tmp,
+                    ["cryptsetup", "luksFormat", "/dev/sda4"], log_path=Path(tmp) / "step.log",
                     announce="cryptsetup will ask you to type YES, then set a passphrase")
             out = buf.getvalue()
             self.assertIn("cryptsetup will ask you to type YES", out)
@@ -157,7 +157,7 @@ class TestRunCommand(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
             with contextlib.redirect_stdout(io.StringIO()):
-                runner.run_command(["x"], log_dir=tmp, suspend=suspend,
+                runner.run_command(["x"], log_path=Path(tmp) / "step.log", suspend=suspend,
                                    announce="hello announce")
         self.assertEqual(events, ["enter", "exit"])
 
@@ -166,7 +166,7 @@ class TestRunCommand(unittest.TestCase):
                 unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                runner.run_command(["some-tool"], log_dir=tmp)
+                runner.run_command(["some-tool"], log_path=Path(tmp) / "step.log")
             self.assertEqual(buf.getvalue(), ">>> some-tool\nline one\nline two\n")
 
     def test_header_not_printed_in_dry_run(self):
@@ -174,7 +174,7 @@ class TestRunCommand(unittest.TestCase):
                 unittest.mock.patch.object(runner.subprocess, "Popen") as popen:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                runner.run_command(["some-tool"], log_dir=tmp, dry_run=True)
+                runner.run_command(["some-tool"], log_path=Path(tmp) / "step.log", dry_run=True)
             popen.assert_not_called()
             self.assertNotIn(">>>", buf.getvalue())
             self.assertIn("[dry-run] would run: some-tool", buf.getvalue())
@@ -192,7 +192,7 @@ class TestRunCommand(unittest.TestCase):
                 unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                runner.run_command(["x"], log_dir=tmp, suspend=suspend)
+                runner.run_command(["x"], log_path=Path(tmp) / "step.log", suspend=suspend)
         self.assertEqual(events, ["enter", "exit"])
         self.assertTrue(buf.getvalue().startswith(">>> x\n"))
 
@@ -203,7 +203,7 @@ class TestRunCommand(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, \
                 unittest.mock.patch.object(runner.subprocess, "Popen", OkPopen):
-            result = runner.run_command(["true"], log_dir=tmp)
+            result = runner.run_command(["true"], log_path=Path(tmp) / "step.log")
             self.assertEqual(result.returncode, 0)
 
     def test_suspend_wraps_execution(self):
@@ -217,7 +217,7 @@ class TestRunCommand(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, \
                 unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
-            runner.run_command(["x"], log_dir=tmp, suspend=suspend)
+            runner.run_command(["x"], log_path=Path(tmp) / "step.log", suspend=suspend)
         self.assertEqual(events, ["enter", "exit"])
 
     def test_missing_executable_returns_127_instead_of_raising(self):
@@ -225,7 +225,7 @@ class TestRunCommand(unittest.TestCase):
                 unittest.mock.patch.object(
                     runner.subprocess, "Popen",
                     side_effect=FileNotFoundError(2, "No such file or directory", "no-such-tool-xyz")):
-            result = runner.run_command(["no-such-tool-xyz", "--flag"], log_dir=tmp)
+            result = runner.run_command(["no-such-tool-xyz", "--flag"], log_path=Path(tmp) / "step.log")
             self.assertEqual(result.returncode, 127)
             self.assertFalse(result.dry_run)
             self.assertEqual(result.command, ["no-such-tool-xyz", "--flag"])
@@ -240,20 +240,116 @@ class TestRunCommand(unittest.TestCase):
                 unittest.mock.patch.object(
                     runner.subprocess, "Popen",
                     side_effect=PermissionError(13, "Permission denied", "/no/such/tool")):
-            result = runner.run_command(["/no/such/tool"], log_dir=tmp)
+            result = runner.run_command(["/no/such/tool"], log_path=Path(tmp) / "step.log")
             self.assertEqual(result.returncode, 127)
             self.assertTrue(result.log_path.exists())
 
-    def test_log_path_for_is_timestamped_and_unique(self):
+
+class TestStepLog(unittest.TestCase):
+    def test_name_is_step_and_timestamp(self):
         with tempfile.TemporaryDirectory() as tmp:
-            first = runner.log_path_for(tmp, ["emerge"], now=datetime(2026, 1, 2, 3, 4, 5))
-            second = runner.log_path_for(tmp, ["emerge"], now=datetime(2026, 1, 2, 3, 4, 5))
-            first.touch()
-            unique = runner.log_path_for(tmp, ["emerge"], now=datetime(2026, 1, 2, 3, 4, 5))
-            self.assertEqual(first.name, "20260102-030405-emerge.log")
-            self.assertEqual(second, first)  # no file yet -> same candidate
-            self.assertNotEqual(unique, first)
-            self.assertIn("-1", unique.stem)
+            log = runner.StepLog(tmp, "network",
+                                 now=datetime(2026, 1, 2, 3, 4, 5))
+            self.assertEqual(log.path.name, "network-20260102-030405.log")
+            self.assertEqual(log.path.parent, Path(tmp))
+
+    def test_step_id_is_sanitized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = runner.StepLog(tmp, "odd step/id",
+                                 now=datetime(2026, 1, 2, 3, 4, 5))
+            self.assertEqual(log.path.name, "odd-step-id-20260102-030405.log")
+
+    def test_unique_name_when_file_already_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = runner.StepLog(tmp, "emerge",
+                                   now=datetime(2026, 1, 2, 3, 4, 5))
+            first.open()
+            second = runner.StepLog(tmp, "emerge",
+                                    now=datetime(2026, 1, 2, 3, 4, 5))
+            self.assertNotEqual(second.path, first.path)
+            self.assertIn("-1", second.path.stem)
+
+    def test_open_writes_header_and_append_adds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = runner.StepLog(tmp, "disks")
+            path = log.open()
+            self.assertTrue(path.exists())
+            self.assertIn("# step: disks", path.read_text(encoding="utf-8"))
+            log.append(">>> wipefs -a /dev/sda\n")
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("# step: disks", text)
+            self.assertIn(">>> wipefs -a /dev/sda", text)
+
+
+class _StubCtx:
+    """Minimal step context for :func:`runner.ensure_step_log` tests."""
+
+    def __init__(self, log_dir):
+        self.log_dir = Path(log_dir)
+        self.step_log = None
+
+
+class TestEnsureStepLog(unittest.TestCase):
+    def test_uses_ctx_step_log_when_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _StubCtx(tmp)
+            ctx.step_log = Path(tmp) / "given.log"
+            self.assertEqual(runner.ensure_step_log(ctx, "network"),
+                             Path(tmp) / "given.log")
+            self.assertEqual(list(Path(tmp).iterdir()), [])  # nothing opened
+
+    def test_creates_and_caches_on_ctx(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _StubCtx(tmp)
+            first = runner.ensure_step_log(ctx, "disks")
+            second = runner.ensure_step_log(ctx, "disks")
+            self.assertEqual(first, second)
+            self.assertTrue(first.exists())
+            self.assertTrue(first.name.startswith("disks-"))
+            self.assertEqual([p.name for p in Path(tmp).iterdir()],
+                             [first.name])
+
+
+class TestStepLogReceivesEverything(unittest.TestCase):
+    """Round 4 task 4: one log per step run receives everything in order."""
+
+    def test_one_step_log_gets_commands_output_and_messages_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen), \
+                unittest.mock.patch.object(
+                    runner.subprocess, "run",
+                    return_value=unittest.mock.Mock(stdout="captured\n",
+                                                    stderr="", returncode=0)):
+            log_path = runner.StepLog(tmp, "disks").open()
+            with contextlib.redirect_stdout(io.StringIO()):
+                runner.run_command(["wipefs", "-a", "/dev/sda"],
+                                   log_path=log_path)
+                runner.capture_command(["parted", "-s", "/dev/sda", "print"],
+                                       log_path=log_path)
+                runner.log_message("phase boundary", log_path=log_path)
+            text = log_path.read_text(encoding="utf-8")
+            self.assertLess(text.index(">>> wipefs -a /dev/sda"),
+                            text.index(">>> parted -s /dev/sda print"))
+            self.assertLess(text.index(">>> parted -s /dev/sda print"),
+                            text.index("phase boundary"))
+            self.assertIn("line one", text)       # streamed output
+            self.assertIn("captured", text)       # captured output
+            self.assertIn("# exit code: 3", text)  # run_command exit code
+            self.assertIn("# exit code: 0", text)  # capture_command exit code
+            # One log per step: no per-command files were created.
+            self.assertEqual([p.name for p in Path(tmp).iterdir()],
+                             [log_path.name])
+
+    def test_log_message_appends_twice_to_one_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = runner.StepLog(tmp, "network").open()
+            with contextlib.redirect_stdout(io.StringIO()):
+                runner.log_message("first note", log_path=log_path)
+                runner.log_message("second note", log_path=log_path)
+            text = log_path.read_text(encoding="utf-8")
+            self.assertLess(text.index("first note"), text.index("second note"))
+            self.assertEqual([p.name for p in Path(tmp).iterdir()],
+                             [log_path.name])
 
 
 class TestRunResult(unittest.TestCase):
@@ -267,7 +363,7 @@ class TestRunResult(unittest.TestCase):
 class TestLogMessage(unittest.TestCase):
     def test_writes_marker_and_returns_success(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = runner.log_message("hello marker", log_dir=tmp)
+            result = runner.log_message("hello marker", log_path=Path(tmp) / "step.log")
             self.assertEqual(result.returncode, 0)
             self.assertIn("hello marker", result.log_path.read_text(encoding="utf-8"))
 
@@ -275,7 +371,7 @@ class TestLogMessage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                runner.log_message("hello marker", log_dir=tmp, dry_run=True)
+                runner.log_message("hello marker", log_path=Path(tmp) / "step.log", dry_run=True)
             self.assertIn("[dry-run] hello marker", buf.getvalue())
 
 
