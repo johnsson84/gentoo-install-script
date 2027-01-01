@@ -356,16 +356,34 @@ def both_btrfs(layout: DiskLayout) -> bool:
 
     Round 4 task 11 (lead decision A): btrfs subvolumes ``@`` (root)
     and ``@home`` (home) are created only when both root and home use
-    btrfs; a home that is off does not count, and any other combination
-    gets the omission notice instead (see
-    :data:`SUBVOLUME_OMISSION_NOTICE`).
+    btrfs; a home that is off does not count. Layouts where exactly one
+    side is btrfs get the omission notice (see :func:`one_side_btrfs`
+    and :data:`SUBVOLUME_OMISSION_NOTICE`); layouts where neither side
+    is btrfs get no notice (there is no btrfs support to omit).
     """
     return (layout.root.filesystem == "btrfs" and layout.home.enabled
             and layout.home.filesystem == "btrfs")
 
 
-# Notice shown at Finalize when the layout is NOT both root+home btrfs
-# (Round 4 task 11): subvolume/snapshot support is left out in that case.
+def one_side_btrfs(layout: DiskLayout) -> bool:
+    """True when EXACTLY ONE side of the layout is btrfs.
+
+    Round 4 task 14 (lead decision): the subvolume-omission notice
+    (see :data:`SUBVOLUME_OMISSION_NOTICE`) shows exactly when one of
+    root/home is btrfs and the other is not; a disabled home counts as
+    non-btrfs (equal to home=xfs). Both-btrfs layouts create the
+    subvolumes instead (see :func:`both_btrfs`); neither-btrfs layouts
+    get no notice.
+    """
+    root_is_btrfs = layout.root.filesystem == "btrfs"
+    home_is_btrfs = bool(layout.home.enabled
+                         and layout.home.filesystem == "btrfs")
+    return root_is_btrfs != home_is_btrfs
+
+
+# Notice shown at Finalize when exactly one of root/home is btrfs
+# (Round 4 task 11, trigger fixed in task 14): subvolume/snapshot
+# support is left out in that case.
 SUBVOLUME_OMISSION_NOTICE = (
     "This layout does not use btrfs for both / and /home, so btrfs "
     "subvolume support is being left out: no subvolumes are created "
@@ -1353,11 +1371,12 @@ class DisksStep(Step):
         runner.run_shell(suspend=ctx.suspended, dry_run=ctx.dry_run)
 
     def _subvolume_omission_notice(self, ctx: StepContext) -> bool:
-        """Omission notice for a not-both-btrfs layout (Round 4 task 11).
+        """Omission notice for a one-side-btrfs layout (task 11, task 14).
 
-        Shown when the user chooses Finalize and the layout is NOT both
-        root+home btrfs: subvolume/snapshot support is left out. Returns
-        True for Continue (proceed to the plan-and-commands confirmation),
+        Shown when the user chooses Finalize and exactly one of root/home
+        is btrfs (home off counts as non-btrfs): subvolume/snapshot
+        support is left out. Returns True for Continue (proceed to the
+        plan-and-commands confirmation),
         False for Back (return to the layout editor). Shell escapes
         re-show the notice. Like the other warning screens, Back is the
         pre-selected item.
@@ -1697,12 +1716,14 @@ class DisksStep(Step):
                     if errors:
                         continue
                     plan = build_plan(disk, layout)
-                    # Round 4 task 11: when the layout is NOT both root
-                    # and home btrfs, subvolume support is left out --
-                    # show the omission notice right before the
-                    # plan-and-commands confirmation. Back returns to
-                    # the layout editor (no confirmation shown).
-                    if not both_btrfs(layout):
+                    # Round 4 task 11, condition fixed in task 14:
+                    # when EXACTLY ONE of root/home is btrfs, the
+                    # subvolume-omission notice is shown right before
+                    # the plan-and-commands confirmation. Neither side
+                    # btrfs (no btrfs support to omit) and both-btrfs
+                    # (subvolumes are created) show no notice. Back
+                    # returns to the layout editor (no confirmation).
+                    if one_side_btrfs(layout):
                         if not self._subvolume_omission_notice(ctx):
                             errors = []  # Back: re-show the editor
                             continue
@@ -1813,6 +1834,7 @@ __all__ = [
     "DisksStep",
     "both_btrfs",
     "build_plan",
+    "one_side_btrfs",
     "command_list_lines",
     "default_layout",
     "is_partition_of_disk",

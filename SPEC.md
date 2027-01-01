@@ -15,32 +15,64 @@ A new manager session should be able to pick up from this file alone.
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
 - **Current round:** Round 4 ("Preparing the disks") — section was
-  closed for now by the lead (2027-01-01), then **reopened as
-  task 13** on the lead's go-ahead (2027-01-01): fix the
-  Back-to-partitioning result summary (adaptive LUKS text, same
-  pattern as the intermediate menu) + plain-backend EOF abort.
-  Tasks 4–12 remain live-confirmed as a section. Fresh max-3 loop per
-  task. (Workflow clarified 2026-12-31: a lead report is discussion,
-  not a go-ahead; a fix starts a new task within the same round, fresh
-  max-3 loop, only on explicit go-ahead.)
+  closed for now by the lead (2027-01-01), then **reopened for live-
+  check fixes**: task 13 (adaptive Back-to-partitioning summary +
+  plain-backend EOF abort) — EOF fix LIVE-CONFIRMED by the lead;
+  summary fix is unit-tested but never shown to the user (see open
+  suggestion). Task 14 (btrfs notice condition: one-side-btrfs only,
+  lead decision 2027-01-01) — **pushed, awaiting the lead's live
+  check**. Tasks 4–12 remain live-confirmed as a section. Fresh
+  max-3 loop per task. (Workflow clarified 2026-12-31: a lead report
+  is discussion, not a go-ahead; a fix starts a new task within the
+  same round, fresh max-3 loop, only on explicit go-ahead.)
 - **Rules change recorded:** AGENTS.md §8 "UI render tests" added
   (lead-approved 2027-01-01): every screen that renders long free
   text needs at least one real-backend (FakeStdscr) render test.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** task 13 **pushed** to origin/dev (2027-01-01),
-  awaiting the lead's live check (review PASS, first attempt; manager
-  final check passed; see the task 13 record below). After
-  task 13 is pushed and live-confirmed: WAIT for the lead's reply about
-  the next chapter — he is reading the handbook and will write what he
-  thinks should happen; the manager checks it and gives his take, then
-  waits for a go-ahead before opening Round 5 ("The stage file"). Do
-  NOT start Round 5 work unprompted. Open suggestions status: LUKS
+- **Live check of task 13 (lead, 2027-01-01, partial):** EOF fix
+  CONFIRMED (screenshot: `--plain < /dev/null` prints "Input ended
+  (EOF): leaving the installer." and exits immediately — no spin).
+  Back-to-partitioning summary: lead "not sure but didnt notice
+  anything special" — manager asked for an explicit confirmation
+  (unencrypted layout → Finalize → Back to partitioning → summary has
+  no LUKS wording). NEW FINDING: the btrfs subvolume-omission notice
+  appears even when the layout uses no btrfs at all (e.g. default
+  xfs root + home off). Root cause: the implemented condition is
+  `not both_btrfs(layout)` — the literal "notice if not both are
+  choosen for btrfs" — which also fires for the ZERO-btrfs case.
+  Lead says the notice must not appear for xfs. **Lead decision
+  (2027-01-01):** the notice shows exactly when ONE of root/home is
+  btrfs — (root=btrfs, home=xfs), (root=xfs, home=btrfs) and
+  (root=btrfs, home=off) all show it; "home off" is treated as
+  equal to "home=xfs" (non-btrfs). (root=xfs, home=xfs/off) shows
+  NO notice; (root=btrfs, home=btrfs) shows no notice and creates
+  subvolumes. Rationale (lead): the notice explains the subvolume
+  requirement — both sides must be btrfs for subvolumes. Corrected
+  condition supersedes the implemented `not both_btrfs` literal
+  reading (see task 11 record). Implemented as Round 4 task 14
+  (2027-01-01): `one_side_btrfs()` helper; review PASS + 1 fix
+  attempt (restored lost Back-pre-selection assertions); 317 tests;
+  pushed, awaiting the lead's live check.
+- **Next step:** task 14 PUSHED, awaiting the lead's live check
+  (default xfs layout → no notice; one-side-btrfs layouts → notice;
+  Back pre-selected; both-btrfs → subvolumes, no notice). Open
+  suggestion awaiting lead decision: whether to surface/log the
+  Back-to-partitioning result summary (never shown to the user).
+  After task 14 is live-confirmed and the suggestion is decided:
+  WAIT for the lead's reply about the next chapter — he is reading the
+  handbook and will write what he thinks should happen; the manager
+  checks it and gives his take, then waits for a go-ahead before
+  opening Round 5 ("The stage file"). Do NOT start Round 5 work
+  unprompted. Open suggestions status: LUKS
   text + EOF spin approved (task 13); left-margin closed as matches
   intent; unknown-action fallback on hold (lead: keep for now —
   manager clarified it is unrelated to placeholder steps; lead may
-  revisit). **Reminders:** if encryption was used,
+  revisit); NEW (2027-01-01): the Back-to-partitioning result
+  summary is never shown to the user (intercepted in the editor
+  loop) — lead decides whether to surface it or log it (see Open
+  suggestions). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -1036,6 +1068,14 @@ implemented until the lead agrees.
   exhausted stdin loops on screens where quit is ignored
   (pre-existing). **RESOLVED (lead, 2027-01-01: fix approved —
   task 13).**
+- **(2027-01-01, manager finding during task 13 live check)** The
+  Back-to-partitioning result summary (task 13 fix 1's text) is
+  never shown to the user: the editor loop intercepts it and
+  re-shows the layout editor directly; `_result` logs the message
+  but not the summary. The fix is correct and unit-tested, but it
+  has no live-visible effect. Options: (a) leave as internal-only;
+  (b) log the summary into the step log (visible via View log);
+  (c) surface it on the editor after returning. Lead decides.
 
 ## Deferred features — do NOT implement unless the lead asks
 
@@ -1067,6 +1107,12 @@ implemented until the lead agrees.
     before the plan-and-commands confirmation, telling the user that
     subvolume/snapshot support is being left out. Notice has
     Continue/Back (Back returns to the layout editor).
+    **PARTLY SUPERSEDED (lead, 2027-01-01, live-check finding):**
+    the implemented trigger `not both_btrfs(layout)` was too broad —
+    it also fired for the zero-btrfs case (lead: notice must NOT
+    appear for xfs layouts). New decision: the notice shows exactly
+    when ONE of root/home is btrfs (home off = non-btrfs); zero or
+    two btrfs sides → no notice. Implementation lands as task 14.
   - Subvolume commands must appear in the phase 2 command list in
     the both-btrfs case (mount root → create `@` → remount
     `subvol=@`; mount home → create `@home` → remount
@@ -1217,6 +1263,54 @@ implemented until the lead agrees.
   /dev/null` exits immediately with the EOF message and rc 1;
   (b) unencrypted layout Back-to-partitioning summary has no LUKS
   wording; encrypted unchanged.
+
+### Round 4 — task 14: btrfs notice condition (one-side-btrfs only)
+
+- Status: **pushed** (2027-01-01) — awaiting the lead's live check.
+  Lead go-ahead given: "you can proceed with the notice fix".
+  Fresh max-3 loop. Used 1 main + 1 fix attempt.
+- Lead decision (2027-01-01): the subvolume-omission notice shows
+  exactly when ONE of root/home is btrfs; "home off" counts as
+  non-btrfs (equal to home=xfs). Notice cases: (btrfs, xfs),
+  (xfs, btrfs), (btrfs, off). No-notice cases: (xfs, xfs/off),
+  (btrfs, btrfs) — the latter creates subvolumes `@`/`@home`.
+  Rationale: the notice explains the subvolume requirement (both
+  sides btrfs); it is noise when no btrfs is chosen at all.
+- Planned tasks:
+  1. disks.py: replace the notice trigger `not both_btrfs(layout)`
+     with the one-side-btrfs condition (a small helper, e.g.
+     `one_side_btrfs(layout)`; update the `both_btrfs` docstring).
+  2. Tests: all six layout combinations asserted (notice present /
+     absent); flip existing tests that expected the notice for
+     zero-btrfs layouts to the new decision (spec change, not a
+     weakening); suite stays green.
+  3. Notice text unchanged unless the lead asks (it stays truthful
+     for all three notice cases).
+- Safety: condition + tests only; nothing destructive; lead live-checks
+  after push.
+- Review verdict: **PASS** (2027-01-01, reviewer 492552bf, first
+  attempt) with one MINOR: the deleted default-layout notice test was
+  the only place asserting the notice menu shape (`["Continue",
+  "Back"]`) and Back-pre-selection (`entry[3] == 1`).
+- Fix attempt 1 (2027-01-01, coder 3f329b26): restored both
+  assertions in `test_notice_shown_for_every_one_side_btrfs_layout`
+  (all three one-side-btrfs layouts via subTest; test-only change).
+  Reviewer re-review (same session): **MINOR RESOLVED, task 14
+  overall PASS, nothing open.**
+- Manager final check: **passed** (2027-01-01) — diff inspected
+  directly (`one_side_btrfs` XOR helper, trigger swap, docstrings,
+  `__all__`; `both_btrfs` body and build_plan subvolume paths
+  untouched); 317 tests OK; no artifacts; AGENTS.md/README.md
+  untouched by workers.
+- Implementation notes: `one_side_btrfs(layout)` in disks.py
+  (exported); Finalize trigger `if one_side_btrfs(layout):`; tests
+  316 → 317 (+1 helper truth table; two tests renamed/repurposed in
+  place, ~20 flow tests re-based, no coverage deleted after fix 1).
+- Live-check items for the lead: default xfs layout (home off) →
+  Finalize goes straight to confirmation, NO notice; notice appears
+  for each one-side-btrfs layout (btrfs+xfs, xfs+btrfs, btrfs+off);
+  Back is pre-selected on the notice; both-btrfs still creates
+  subvolumes (no notice).
 
 ## Lessons learned
 
