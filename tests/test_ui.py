@@ -565,7 +565,10 @@ class TestCursesMenuHighlightAndPadding(unittest.TestCase):
     """Round 4 task 9: the selected item's reverse highlight covers
     ONLY the item text (box padding stays in the normal attribute), and
     every menu row carries symmetric padding inside the box (items are
-    centred within the box width)."""
+    centred within the box width). Round 4 task 10: the row sides
+    (padding + ``║`` border characters) of EVERY menu row, blocked
+    included, are always in the normal attribute; a locked item is dim
+    in its item text only."""
 
     ITEMS = ["Alpha", "Beta", "Gamma"]
 
@@ -684,23 +687,64 @@ class TestCursesMenuHighlightAndPadding(unittest.TestCase):
         self.assertEqual(ui.center_in_width("ab", 0), "")
         self.assertEqual(ui.center_in_width("ab", -1), "")
 
-    def test_blocked_row_still_dim_across_whole_row(self):
-        # Non-selectable entries keep their whole-row A_DIM treatment
-        # (task 9 changes the reverse highlight only). The selected
-        # entry here is also blocked-free, so the screen carries exactly
-        # one highlighted row -- the blocked one carries dim, not reverse.
+    def test_blocked_row_dims_item_text_only(self):
+        # Task 10: on a locked row the DIM covers only the item text --
+        # the border and padding cells of the same row are in the normal
+        # attribute (task 9 had dimmed the whole row). The selected
+        # entry here is blocked-free, so the screen carries exactly one
+        # reverse-highlighted row -- the blocked one carries dim text,
+        # not reverse.
         fake = self._draw(24, 60, non_selectable=(1,), selected=0)
         cells = self._cells(fake)
         top = self._box_top_y(fake)
-        row = top + 1 + 1
-        dimmed = [x for (y, x), (_ch, a) in cells.items()
-                  if y == row and a == ui.curses.A_DIM]
-        self.assertTrue(dimmed)
+        row = top + 1 + 1  # blocked item "Beta"
+        dimmed = sorted(x for (y, x), (_ch, a) in cells.items()
+                        if y == row and a == ui.curses.A_DIM)
+        # Exactly the item's own cells are dimmed, contiguous, and the
+        # cells left/right of them (the padding) carry attr 0.
+        self.assertEqual(len(dimmed), len("Beta"))
+        self.assertEqual(dimmed, list(range(dimmed[0], dimmed[0] + len("Beta"))))
+        self.assertEqual(cells[(row, dimmed[0] - 1)][1], 0)
+        self.assertEqual(cells[(row, dimmed[-1] + 1)][1], 0)
         # Reverse appears only on the selected row (top + 1 + 0), never
         # on the blocked row.
         for (y, _x), (_ch, a) in cells.items():
             if a & ui.curses.A_REVERSE:
                 self.assertEqual(y, top + 1)
+
+    def test_side_border_cells_of_every_menu_row_are_normal(self):
+        # Task 10: the `║` side-border cells of every menu row --
+        # blocked, selected and plain alike -- carry the normal
+        # attribute (previously the blocked row dimmed them too).
+        fake = self._draw(24, 60, non_selectable=(1,), selected=2)
+        cells = self._cells(fake)
+        top = self._box_top_y(fake)
+        for offset in range(len(self.ITEMS)):
+            row = top + 1 + offset
+            sides = [(y, x) for (y, x), (ch, _a) in cells.items()
+                     if y == row and ch == "║"]
+            self.assertEqual(len(sides), 2)
+            for y, x in sides:
+                self.assertEqual(cells[(y, x)][1], 0)
+
+    def test_blocked_row_is_not_selectable(self):
+        # Task 10 keeps locked rows non-selectable: navigating down from
+        # the first item skips the blocked one, and enter on it can never
+        # be returned.
+        class KeyStdscr(FakeStdscr):
+            def __init__(self, keys):
+                super().__init__(24, 60)
+                self._keys = list(keys)
+
+            def getch(self):
+                return self._keys.pop(0)
+
+        fake = KeyStdscr([ui.curses.KEY_DOWN, ord("\n")])
+        obj = object.__new__(ui.CursesUI)
+        obj._stdscr = fake
+        outcome = obj.show_menu((), "T", list(self.ITEMS),
+                                non_selectable=(1,))
+        self.assertEqual(outcome, ui.MenuResult(kind="select", index=2))
 
 
 class RecordingUI(ui.BaseUI):

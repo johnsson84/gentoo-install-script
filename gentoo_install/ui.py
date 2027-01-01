@@ -495,7 +495,17 @@ class CursesUI(BaseUI):
             # both sides of every row (Round 4 task 9).
             inner = center_in_width(item, inner_width)
             if i in blocked:
-                self._addstr(row_y, x, f"║{inner}║", curses.A_DIM)
+                # The row sides are ALWAYS in the normal attribute
+                # (Round 4 task 10): draw the row structure (borders +
+                # padding) plain first, then overlay only the item text
+                # cells with A_DIM -- same technique as the selected
+                # row's reverse highlight below.
+                self._addstr(row_y, x, f"║{' ' * inner_width}║")
+                shown = item[:inner_width]
+                if shown:
+                    pad = inner_width - len(shown)
+                    self._addstr(row_y, x + 1 + pad // 2, shown,
+                                 curses.A_DIM)
             elif i == selected:
                 # The highlight covers ONLY the item text: the border
                 # and the padding around it stay in the normal

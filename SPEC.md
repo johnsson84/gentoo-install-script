@@ -26,12 +26,12 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** tasks 5–9 **pushed** (5–8 live-checked; task 9
-  live-checked, finding became task 10: menu row sides always
-  white, coder starting). After task 10's live check: "The stage
-  file" (Round 5). Open suggestions recorded below (LUKS text in
-  the Back-to-partitioning result summary; dynamic-vs-zero left
-  margin; two pre-existing minors). **Reminders:** if encryption was used,
+- **Next step:** tasks 5–9 **pushed** and live-checked; task 10
+  (menu row sides always white) **pushed**, awaiting the lead's live
+  check. After confirmation: "The stage file" (Round 5). Open
+  suggestions recorded below (LUKS text in the Back-to-partitioning
+  result summary; dynamic-vs-zero left margin; two pre-existing
+  minors). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -974,6 +974,17 @@ implemented until the lead agrees.
      A_DIM; all rows — border cells attr 0; existing tests adapted,
      none weakened.
 - Safety: display only; simulated; lead live-checks after push.
+- Status: **pushed** (2027-01-01), awaiting the lead's live check.
+- Implementation notes: ui.py curses `_draw` blocked branch now draws
+  the row structure (borders + padding) in the normal attribute and
+  overlays `A_DIM` on only the item text cells, using the same
+  floor-left offset as the selected row's reverse highlight.
+  295 tests (+2 net).
+- Review verdict: **PASS** (2027-01-01, first attempt). Minor note:
+  the dim offset is not pinned relative to the selected row's reverse
+  offset in tests (optional hardening for a later round).
+- Manager final check: **passed** (2027-01-01) — 295 tests OK;
+  docs untouched by workers; artifacts cleaned; nothing destructive.
 
 ---
 
