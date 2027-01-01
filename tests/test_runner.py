@@ -244,6 +244,29 @@ class TestRunCommand(unittest.TestCase):
             self.assertEqual(result.returncode, 127)
             self.assertTrue(result.log_path.exists())
 
+    def test_cwd_passed_through_to_popen(self):
+        # Round 5: the installer launches `links` with cwd=/mnt/gentoo so
+        # downloads land there. A regression dropping the passthrough must
+        # fail here (kwargs["cwd"] would be None or absent), not hang.
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = runner.run_command(["links", "https://example.com"],
+                                           log_path=Path(tmp) / "step.log",
+                                           cwd=Path(tmp) / "mnt")
+            self.assertEqual(result.returncode, FakePopen.EXIT_CODE)
+            self.assertEqual(FakePopen.instances[-1].kwargs.get("cwd"),
+                             str(Path(tmp) / "mnt"))
+
+    def test_cwd_defaults_to_none(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
+            with contextlib.redirect_stdout(io.StringIO()):
+                runner.run_command(["links", "https://example.com"],
+                                  log_path=Path(tmp) / "step.log")
+            self.assertIn("cwd", FakePopen.instances[-1].kwargs)
+            self.assertIsNone(FakePopen.instances[-1].kwargs["cwd"])
+
 
 class TestStepLog(unittest.TestCase):
     def test_name_is_step_and_timestamp(self):

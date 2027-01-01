@@ -144,6 +144,7 @@ def run_command(
     dry_run: bool = False,
     suspend: SuspendFactory | None = None,
     announce: str | None = None,
+    cwd: str | Path | None = None,
 ) -> RunResult:
     """Run ``argv``, appending output and exit code to the step log.
 
@@ -158,7 +159,9 @@ def run_command(
     to the step log before the command runs, so the user knows what
     prompt to expect. With ``dry_run=True`` nothing is executed: the
     notice is appended to the step log and printed instead. No input is
-    handled or stored by this function.
+    handled or stored by this function. ``cwd`` (optional) runs the
+    command in that working directory (Round 5: ``links`` must download
+    into ``/mnt/gentoo``); ``None`` keeps the installer's own directory.
     """
     command = list(argv)
     if not command:
@@ -195,6 +198,7 @@ def run_command(
                     stderr=subprocess.STDOUT,
                     text=True,
                     bufsize=1,
+                    cwd=None if cwd is None else str(cwd),
                 )
             except OSError as exc:
                 # Missing / non-executable command: report as a failed run

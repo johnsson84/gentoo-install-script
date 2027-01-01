@@ -59,9 +59,14 @@ A new manager session should be able to pick up from this file alone.
   **LIVE-CONFIRMED by the lead (2027-01-01): all four check items
   work** (default xfs → no notice; each one-side-btrfs layout →
   notice; Back pre-selected; both-btrfs → subvolumes, no notice).
-- **Next step:** Round 5 ("The stage file") — **design AGREED in
-  discussion (2027-01-01); awaiting the lead's explicit go-ahead to
-  start the coder.** See the Round 5 record below.
+- **Current round:** Round 5 ("The stage file") — **implemented,
+  reviewed PASS (1 main + 1 fix attempt), manager final check passed,
+  pushed to `dev`, AWAITING the lead's live check** (2027-01-01).
+  See the Round 5 record below for the live-check items (chronyd on
+  the live image is the key one).
+- **Next step after Round 5 is live-confirmed:** WAIT for the lead's
+  next chapter write-up (he reads the handbook and proposes; manager
+  checks + discusses; coder only on explicit go-ahead).
 - ~~WAIT for the lead's reply about the next chapter — he is reading the
   handbook and will write what he thinks should happen; the manager
   checks it and gives his take, then waits for a go-ahead before
@@ -1071,6 +1076,10 @@ implemented until the lead agrees.
   exhausted stdin loops on screens where quit is ignored
   (pre-existing). **RESOLVED (lead, 2027-01-01: fix approved —
   task 13).**
+- **(2027-01-01, manager finding, Round 5 coder note)** install.py's
+  argparse description still says "Round 2: navigation only; steps are
+  placeholders" — stale since Round 3. Pre-existing minor; cleanup in
+  a later docs/polish task (not blocking Round 5).
 - **(2027-01-01, manager finding during task 13 live check)** The
   Back-to-partitioning result summary (task 13 fix 1's text) is
   never shown to the user: the editor loop intercepts it and
@@ -1211,10 +1220,13 @@ implemented until the lead agrees.
   btrfs). Separate /tmp partition: **not offered** (lead confirmed).
   Implemented as task 11 below.
 
-### Round 5 — The stage file (AGREED — awaiting lead go-ahead, 2027-01-01)
+### Round 5 — The stage file (PUSHED, awaiting lead live check — 2027-01-01)
 
-- Status: **agreed in discussion** — all design points settled; the
-  coder starts only on the lead's explicit go-ahead.
+- Status: **pushed to `dev`, awaiting the lead's live check** — lead
+  go-ahead given ("Yes it seems to be ready, you can start",
+  2027-01-01). Fresh max-3 loop used: **1 main + 1 fix attempt.**
+  Design agreed in discussion; implementation per the final agreed
+  design below.
 - Final agreed design:
   - Step entry (Run): verify /mnt/gentoo is mounted (read-only
     check); time sync via `chronyd -q` (lead tests live; fallback
@@ -1303,6 +1315,44 @@ implemented until the lead agrees.
 - Planned defensive detail: step verifies /mnt/gentoo is mounted before
   downloading (covers the manual-disk path); state records the stage
   choices for resume; one log per step; dry-run executes nothing.
+- Worker cycle (2027-01-01):
+  - Coder (session `6e45971e`, archived after commit): implemented
+    the real step — `gentoo_install/steps/stage.py` (~1080 lines),
+    `gentoo_install/runner.py` (+`cwd` kwarg on `run_command`),
+    `tests/test_stage.py` (new, 73 tests), adapted
+    `tests/test_wizard.py` + `tests/test_network.py` (placeholder
+    count 7→6), `tests/test_runner.py` (+2 cwd tests). Suite:
+    **392 tests, all passing** (baseline was 317).
+  - Reviewer (session `e6dc9279`, archived after commit):
+    **overall PASS, no BLOCKERs, no open MINORs** — all ten reviewed
+    areas verified adversarially against the agreed design. Its one
+    MINOR (missing suite test for the runner `cwd` passthrough) was
+    resolved by fix coder (`40589bd6`, archived after commit) and
+    re-reviewed: **MINOR RESOLVED, Round 5 overall PASS, nothing open.**
+- Manager final check: **passed** (2027-01-01) — diff inspected
+  (`stage.py` new, `runner.py` additive `cwd` passthrough only,
+  test files per plan); 392 tests OK; no `__pycache__`/state/log
+  artifacts; MAKEOPTS rule re-verified against the lead's own
+  examples (8t/16 GiB→7, 32t/12 GiB→6, guard ≥1); AGENTS.md/
+  README.md untouched by workers.
+- Live-check items for the lead (Round 5):
+  1. **chronyd presence on the live image** — `chronyd -q` runs on
+     the step entry; if chronyd is missing the step fails with rc 127
+     by design (fallback would be discussed as a fix task).
+  2. Pointer fetch on slow networks blocks window A entry (TUI
+     suspended) — intended behaviour.
+  3. Auto-download two different variants (toggle desktop↔plain and
+     download both) leaves two archives; the manual-links path then
+     reports "several" stage files.
+  4. Deleting the stage file via shell escape, then choosing
+     "Extract stage file" — should fail gracefully.
+  5. make.conf in-place edit: stock stage3 has a single active
+     MAKEOPTS line; only the first active line is edited — worth one
+     glance on the extracted system.
+  6. NITs recorded (not blocking): links exit code ignored in the
+     manual path (shows "Nothing was downloaded" instead of "links
+     not found"); CRLF→LF normalisation of make.conf; em-dash in
+     menu labels assumes UTF-8 terminal.
 
 ### Round 4 — task 13: adaptive Back-to-partitioning summary +
 ### plain-backend EOF abort

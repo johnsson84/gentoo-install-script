@@ -401,9 +401,11 @@ class TestNetworkStep(unittest.TestCase):
 
     def test_other_steps_stay_placeholders(self):
         from gentoo_install.steps import build_default_steps
+        # Round 5: stage_file is a real step too (its no-UI failure path
+        # is covered in tests/test_stage.py); the other six stay placeholders.
         others = [s for s in build_default_steps()
-                  if s.id not in ("network", "disks")]
-        self.assertEqual(len(others), 7)
+                  if s.id not in ("network", "disks", "stage_file")]
+        self.assertEqual(len(others), 6)
         with tempfile.TemporaryDirectory() as tmp:
             for step in others:
                 with self.subTest(step=step.id):
