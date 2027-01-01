@@ -34,6 +34,16 @@ no real ``lsblk``, ``/proc/meminfo`` or ``/proc/swaps`` access in tests.
 Pre-flight reads ``/proc/swaps`` directly (the ``swaps`` binary does
 not exist on Gentoo) and feeds it to :func:`parse_swaps`.
 
+Round 4 task 11 (btrfs subvolumes): when BOTH / and /home are btrfs,
+phase 2 gives each btrfs device a subvolume dance -- mount it plainly,
+``btrfs subvolume create`` its subvolume (``@`` for /, ``@home`` for
+/home) inside, unmount, then remount with ``-o subvol=...``. When they
+are not both btrfs (the lead's literal condition for the notice), a
+notice window (:data:`SUBVOLUME_OMISSION_NOTICE`) is shown at Finalize,
+right before the plan-and-commands confirmation, telling the user that
+subvolume/snapshot support is being left out; it offers Continue (to the
+confirmation) and Back (to the layout editor).
+
 Layout model: sizes are stored in MiB. ``/efi`` (FAT32, 2 GiB) and
 ``/boot`` (ext4, 2 GiB) are always present; swap defaults from RAM
 (<= 8 GiB RAM -> swap = RAM, > 8 GiB -> half of RAM, rounded to the
@@ -341,6 +351,48 @@ def layout_to_dict(disk: Disk, layout: DiskLayout) -> dict:
     }
 
 
+def both_btrfs(layout: DiskLayout) -> bool:
+    """True when BOTH / and /home are btrfs (the subvolume case).
+
+    Round 4 task 11 (lead decision A): btrfs subvolumes ``@`` (root)
+    and ``@home`` (home) are created only when both root and home use
+    btrfs; a home that is off does not count, and any other combination
+    gets the omission notice instead (see
+    :data:`SUBVOLUME_OMISSION_NOTICE`).
+    """
+    return (layout.root.filesystem == "btrfs" and layout.home.enabled
+            and layout.home.filesystem == "btrfs")
+
+
+# Notice shown at Finalize when the layout is NOT both root+home btrfs
+# (Round 4 task 11): subvolume/snapshot support is left out in that case.
+SUBVOLUME_OMISSION_NOTICE = (
+    "This layout does not use btrfs for both / and /home, so btrfs "
+    "subvolume support is being left out: no subvolumes are created "
+    "and nothing is mounted with subvol=. When both / and /home are "
+    "btrfs, the installer creates subvolume @ for / and @home for "
+    "/home -- the basis for btrfs snapshots. Continue keeps this "
+    "layout (plain filesystems, no subvolumes); Back returns to the "
+    "layout editor."
+)
+
+
+def _btrfs_subvolume_mount_sequence(device: str, mountpoint: str,
+                                     subvol: str) -> list[list[str]]:
+    """Mount/unmount/remount sequence creating btrfs subvolume ``subvol``.
+
+    Round 4 task 11: mount ``device`` (default subvolume) at
+    ``mountpoint``, ``btrfs subvolume create`` the subvolume inside it,
+    unmount, then mount again with ``-o subvol=<subvol>``.
+    """
+    return [
+        ["mount", device, mountpoint],
+        ["btrfs", "subvolume", "create", f"{mountpoint}/{subvol}"],
+        ["umount", mountpoint],
+        ["mount", "-o", f"subvol={subvol}", device, mountpoint],
+    ]
+
+
 def _cycle_filesystem(current: str) -> str:
     return FILESYSTEMS[(FILESYSTEMS.index(current) + 1) % len(FILESYSTEMS)] \
         if current in FILESYSTEMS else FILESYSTEMS[0]
@@ -460,8 +512,16 @@ def build_plan(disk: Disk, layout: DiskLayout) -> list[list[str]]:
         plan.append(_mkfs_command(by_label["/"][0], target("/")))
 
     # 4. Mount root first, then the subdirectories, then the rest.
+    # When both / and /home are btrfs (Round 4 task 11), each btrfs
+    # device gets the subvolume dance instead of a plain mount: mount
+    # it plainly, create its subvolume (@ for /, @home for /home)
+    # inside, unmount, then remount with subvol=...
     plan.append(["mkdir", "-p", MOUNT_POINT])
-    plan.append(["mount", target("/"), MOUNT_POINT])
+    if both_btrfs(layout):
+        plan.extend(_btrfs_subvolume_mount_sequence(target("/"),
+                                                    MOUNT_POINT, "@"))
+    else:
+        plan.append(["mount", target("/"), MOUNT_POINT])
     subdirs = [f"{MOUNT_POINT}/efi", f"{MOUNT_POINT}/boot"]
     if layout.home.enabled:
         subdirs.append(f"{MOUNT_POINT}/home")
@@ -469,7 +529,11 @@ def build_plan(disk: Disk, layout: DiskLayout) -> list[list[str]]:
     plan.append(["mount", target("ESP"), f"{MOUNT_POINT}/efi"])
     plan.append(["mount", target("/boot"), f"{MOUNT_POINT}/boot"])
     if layout.home.enabled:
-        plan.append(["mount", target("/home"), f"{MOUNT_POINT}/home"])
+        if both_btrfs(layout):
+            plan.extend(_btrfs_subvolume_mount_sequence(
+                target("/home"), f"{MOUNT_POINT}/home", "@home"))
+        else:
+            plan.append(["mount", target("/home"), f"{MOUNT_POINT}/home"])
     return plan
 
 
@@ -859,8 +923,10 @@ class DisksStep(Step):
             return "encryption"
         if command[0].startswith("mkfs."):
             return "filesystems"
-        if command[0] in ("mkdir", "mount"):
+        if command[0] in ("mkdir", "mount", "umount"):
             return "mounting"
+        if command[0] == "btrfs":
+            return "subvolumes"
         return "execution"
 
     def _execution_failure(self, ctx: StepContext, *, stage: str,
@@ -1083,7 +1149,12 @@ class DisksStep(Step):
         Mounts are verified at the end. Returns a failure result on
         the first problem, ``None`` on success.
         """
-        mountpoints = [cmd[2] for cmd in phase2 if cmd and cmd[0] == "mount" and len(cmd) >= 3]
+        # The mountpoint is the LAST argv element of every mount command:
+        # plain mounts are ``mount <device> <mountpoint>``, the task 11
+        # subvolume remounts are ``mount -o subvol=... <device>
+        # <mountpoint>`` -- in both forms the mountpoint is last.
+        mountpoints = [cmd[-1] for cmd in phase2
+                       if cmd and cmd[0] == "mount" and len(cmd) >= 3]
         mounts_done = 0
         for command in phase2:
             result = runner.run_command(
@@ -1270,6 +1341,28 @@ class DisksStep(Step):
 
     def _shell_escape(self, ctx: StepContext) -> None:
         runner.run_shell(suspend=ctx.suspended, dry_run=ctx.dry_run)
+
+    def _subvolume_omission_notice(self, ctx: StepContext) -> bool:
+        """Omission notice for a not-both-btrfs layout (Round 4 task 11).
+
+        Shown when the user chooses Finalize and the layout is NOT both
+        root+home btrfs: subvolume/snapshot support is left out. Returns
+        True for Continue (proceed to the plan-and-commands confirmation),
+        False for Back (return to the layout editor). Shell escapes
+        re-show the notice. Like the other warning screens, Back is the
+        pre-selected item.
+        """
+        info = [SUBVOLUME_OMISSION_NOTICE]
+        while True:
+            outcome = ctx.ui.show_menu(
+                (), "Notice", ["Continue", "Back"], info_lines=info,
+                selected=1)
+            if outcome.kind == "select" and outcome.index is not None:
+                return outcome.index == 0
+            if outcome.kind == "shell":
+                self._shell_escape(ctx)
+                continue
+            return False
 
     def _confirm(self, ctx: StepContext, prompt: str, *, detail: str = "",
                  info_sections: list | None = None) -> bool:
@@ -1594,6 +1687,15 @@ class DisksStep(Step):
                     if errors:
                         continue
                     plan = build_plan(disk, layout)
+                    # Round 4 task 11: when the layout is NOT both root
+                    # and home btrfs, subvolume support is left out --
+                    # show the omission notice right before the
+                    # plan-and-commands confirmation. Back returns to
+                    # the layout editor (no confirmation shown).
+                    if not both_btrfs(layout):
+                        if not self._subvolume_omission_notice(ctx):
+                            errors = []  # Back: re-show the editor
+                            continue
                     # No plan printing before confirmation: the layout
                     # menu is already the plan, and anything printed
                     # while suspended is overwritten by the TUI redraw.
@@ -1685,6 +1787,7 @@ class DisksStep(Step):
 __all__ = [
     "BACK_TO_PARTITIONING_SUMMARY",
     "BOOT_SIZE_MIB",
+    "SUBVOLUME_OMISSION_NOTICE",
     "Disk",
     "DiskLayout",
     "EFI_SIZE_MIB",
@@ -1698,6 +1801,7 @@ __all__ = [
     "PartitionInfo",
     "PartitionSpec",
     "DisksStep",
+    "both_btrfs",
     "build_plan",
     "command_list_lines",
     "default_layout",

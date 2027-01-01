@@ -28,9 +28,9 @@ A new manager session should be able to pick up from this file alone.
   finish screens: kept, finish-screen items defined in task 6).
 - **Next step:** tasks 5–10 **pushed** (5–9 live-checked good;
   task 10 awaiting live check). Task 11 (btrfs subvolumes + omission
-  notice) finalised in SPEC, coder starting. After task 11's live
-  check: "The stage file" (Round 5). Open suggestions recorded below
-  (LUKS text in the Back-to-partitioning result summary;
+  notice) **pushed**, awaiting the lead's live check. After
+  confirmation: "The stage file" (Round 5). Open suggestions recorded
+  below (LUKS text in the Back-to-partitioning result summary;
   dynamic-vs-zero left margin; two pre-existing minors). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
@@ -1068,6 +1068,19 @@ implemented until the lead agrees.
 - Safety: plan/display only for workers; mount/umount/mkfs remain
   lead-live-tested. **Reminder for the fstab round:** subvol= entries
   needed in /etc/fstab when subvolumes exist.
+- Status: **pushed** (2027-01-01), awaiting the lead's live check.
+- Implementation notes: `both_btrfs()` + `SUBVOLUME_OMISSION_NOTICE`
+  exported; `_btrfs_subvolume_mount_sequence()` emits the 4-command
+  dance per device; `build_plan` swaps the root/home mounts for the
+  dance only in the both-btrfs case (encrypted variant via
+  `target()` → mapper devices, phase 2); notice window hooks the
+  Finalize branch right before the confirmation; phase 2 mount
+  verification reads `cmd[-1]`. 307 tests (+12).
+- Review verdict: **PASS** (2027-01-01, first attempt). Judgment
+  calls for the lead's live check: notice default selection is Back;
+  notice text not tailored per layout; notice shown in dry-run.
+- Manager final check: **passed** (2027-01-01) — 307 tests OK;
+  docs untouched by workers; artifacts cleaned; nothing destructive.
 
 ### Round 4 — closing audit of "Preparing the disks" (2027-01-01)
 

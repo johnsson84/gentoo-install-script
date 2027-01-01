@@ -21,7 +21,8 @@ from gentoo_install.state import State  # noqa: E402
 from gentoo_install.steps.disks import (  # noqa: E402
     BACK_TO_PARTITIONING_SUMMARY, BOOT_SIZE_MIB, Disk, DisksStep, DiskLayout,
     EFI_SIZE_MIB, LSBLK_CMD, LUKS_FORMAT_ANNOUNCE, LUKS_OPEN_ANNOUNCE,
-    PartitionInfo, PartitionSpec, build_plan, command_list_lines,
+    SUBVOLUME_OMISSION_NOTICE, PartitionInfo, PartitionSpec, both_btrfs,
+    build_plan, command_list_lines,
     default_layout, drive_menu_item, format_plan, is_partition_of_disk,
     layout_summary_lines, parse_lsblk_json,
     parse_meminfo_kib, parse_mounted_for_disk, parse_mounted_under,
@@ -586,9 +587,10 @@ class TestEditorInteractions(unittest.TestCase):
         return result, fake, buf.getvalue()
 
     def test_finalize_confirmed_executes_plan_and_records_executed(self):
-        # Drive: pick sda. Editor: Finalize (6). Confirm: Yes.
+        # Drive: pick sda. Editor: Finalize (6). Notice: Continue.
+        # Confirm: Yes.
         # Intermediate menu: Mount now (0).
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         state = State()
         with unittest.mock.patch.object(runner.subprocess, "run") as sub_run, \
                 unittest.mock.patch.object(runner.subprocess, "Popen") as popen:
@@ -602,7 +604,7 @@ class TestEditorInteractions(unittest.TestCase):
         self.assertNotIn("1. wipefs", printed)
         # The confirmation carries the layout summary as an unboxed
         # section (Round 4 task 8), not flat info lines.
-        confirm_info = sections_text(ui.menus_seen[2])
+        confirm_info = sections_text(ui.menus_seen[3])
         for expected in ("Disk: /dev/sda", "/efi:", "/boot:", "swap:",
                          "/home:", "/:", "Encrypt?", "Commands:", "WIPES"):
             self.assertIn(expected, confirm_info, confirm_info)
@@ -620,7 +622,7 @@ class TestEditorInteractions(unittest.TestCase):
 
     def test_cycle_root_filesystem_and_efi_size_then_finalize(self):
         # Editor: cycle / (4), set /efi size (0) -> prompt "4", Finalize, Yes, Mount now.
-        ui = FakeDisksUI([SEL(0), SEL(4), SEL(0), SEL(6), SEL(0), SEL(0)], prompts=["4"])
+        ui = FakeDisksUI([SEL(0), SEL(4), SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)], prompts=["4"])
         state = State()
         result, _fake, _printed = self._run_with_fake(ui, state=state)
         self.assertEqual(result.returncode, 0)
@@ -642,18 +644,19 @@ class TestEditorInteractions(unittest.TestCase):
         self.assertTrue(any("Invalid size" in line for line in ui.menus_seen[2][2]))
 
     def test_finalize_declined_stays_in_editor(self):
-        # Finalize -> No, then Back: editor -> drive -> StepBack.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(1), SEL(9), SEL(3)])
+        # Finalize -> notice: Continue -> No, then Back: editor ->
+        # drive -> StepBack.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(1), SEL(9), SEL(3)])
         with tempfile.TemporaryDirectory() as tmp, \
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(StepBack):
                 self._step().run(make_ctx(tmp, ui))
-        # drive, editor, confirm, editor, drive again
-        self.assertEqual(len(ui.menus_seen), 5)
+        # drive, editor, notice, confirm, editor, drive again
+        self.assertEqual(len(ui.menus_seen), 6)
 
     def test_swap_disable_via_submenu(self):
         # Swap submenu (2) -> Disable (1), Finalize, Yes, Mount now.
-        ui = FakeDisksUI([SEL(0), SEL(2), SEL(1), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(2), SEL(1), SEL(6), SEL(0), SEL(0), SEL(0)])
         state = State()
         # 3 partitions without swap (ESP, /boot, /): serve a 3-row fixture.
         result, fake, _printed = self._run_with_fake(
@@ -665,7 +668,7 @@ class TestEditorInteractions(unittest.TestCase):
 
     def test_enable_home_prompts_for_size_immediately(self):
         # Editor: /home (3) -> Enable (0) -> prompt "20", Finalize, Yes, Mount now.
-        ui = FakeDisksUI([SEL(0), SEL(3), SEL(0), SEL(6), SEL(0), SEL(0)], prompts=["20"])
+        ui = FakeDisksUI([SEL(0), SEL(3), SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)], prompts=["20"])
         state = State()
         # /home enabled adds a 5th partition; serve a 5-row fixture.
         result, _fake, _printed = self._run_with_fake(
@@ -751,9 +754,10 @@ class TestEditorInteractions(unittest.TestCase):
 
 class TestEditorViaRealPlainTextUI(unittest.TestCase):
     def test_drive_to_finalize_through_plain_text_ui(self):
-        # Drive: "1"; editor: "7" (Finalize); confirmation: "1" (Yes);
-        # intermediate menu: "1" (Mount now).
-        answers = iter(["1", "7", "1", "1"])
+        # Drive: "1"; editor: "7" (Finalize); subvolume omission
+        # notice: "1" (Continue); confirmation: "1" (Yes); intermediate
+        # menu: "1" (Mount now).
+        answers = iter(["1", "7", "1", "1", "1"])
         from gentoo_install.ui import PlainTextUI
         ui = PlainTextUI(input_func=lambda _prompt: next(answers),
                          print_func=lambda *a, **k: None,
@@ -781,7 +785,8 @@ class TestEditorViaRealPlainTextUI(unittest.TestCase):
         # own section), with the Yes/No menu box BELOW all sections --
         # the intermediate screen's look.
         from gentoo_install.ui import PLAIN_FOOTER_HINT, PlainTextUI
-        answers = iter(["1", "7", "1", "1"])  # drive, Finalize, Yes, Mount
+        # drive, Finalize, notice Continue, Yes, Mount
+        answers = iter(["1", "7", "1", "1", "1"])
         buf = io.StringIO()
         ui = PlainTextUI(input_func=lambda _prompt: next(answers),
                          print_func=lambda *a, **k: print(*a, file=buf),
@@ -799,9 +804,9 @@ class TestEditorViaRealPlainTextUI(unittest.TestCase):
         lines = buf.getvalue().splitlines()
         footers = [i for i, ln in enumerate(lines)
                    if ln == PLAIN_FOOTER_HINT]
-        # Screens: drive, editor, confirmation, intermediate menu.
-        self.assertGreaterEqual(len(footers), 3)
-        confirm = lines[footers[1] + 1:footers[2]]
+        # Screens: drive, editor, notice, confirmation, intermediate.
+        self.assertGreaterEqual(len(footers), 4)
+        confirm = lines[footers[2] + 1:footers[3]]
         # The confirmation content: prompt + summary, separator, phase
         # 1 commands, separator, warning, separator, then the menu box.
         self.assertIn("Finalize this layout?", confirm)
@@ -856,6 +861,7 @@ class TestFinalizeConfirmationCursesRendering(unittest.TestCase):
         from gentoo_install import ui as ui_mod
         keys = ([ord("\n")]  # drive screen: select sda
                 + [_curses.KEY_DOWN] * 6 + [ord("\n")]  # editor: Finalize
+                + [_curses.KEY_UP, ord("\n")]  # notice: up to Continue, Enter
                 + [ord("\n")]  # confirmation: No (pre-selected)
                 + [27, 27])  # editor Back -> drive, drive Back -> StepBack
         stdscr = FakeKeysStdscr(40, 100, keys)
@@ -957,7 +963,7 @@ class TestExecution(unittest.TestCase):
 
     def test_full_sequence_in_order_with_verifications(self):
         # Finalize -> Yes, then intermediate menu: Mount now.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         state = State()
         result, fake, _printed = self._run(ui, state=state)
         self.assertEqual(result.returncode, 0)
@@ -987,7 +993,7 @@ class TestExecution(unittest.TestCase):
     def test_encrypt_home_sequence_and_mapper_verification(self):
         # /home (3) -> Enable (0) prompt "20"; encrypt (5); Finalize; Yes;
         # intermediate menu: Mount now.
-        ui = FakeDisksUI([SEL(0), SEL(3), SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)],
+        ui = FakeDisksUI([SEL(0), SEL(3), SEL(0), SEL(5), SEL(6), SEL(0), SEL(0), SEL(0)],
                          prompts=["20"])
         state = State()
         result, fake, _printed = self._run(
@@ -1008,7 +1014,7 @@ class TestExecution(unittest.TestCase):
         self.assertIn(["mkfs.xfs", "/dev/mapper/root"], fake.run_calls)
 
     def test_failure_stops_at_failed_stage(self):
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         state = State()
         result, fake, _printed = self._run(
             ui, state=state,
@@ -1021,7 +1027,7 @@ class TestExecution(unittest.TestCase):
         self.assertNotIn("disks", state.data)
 
     def test_wipefs_failure_stops_immediately(self):
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         result, fake, _printed = self._run(
             ui, fake=FakeDisksRunner(run_rc={("wipefs", "-a", "/dev/sda"): 2}))
         self.assertEqual(result.returncode, 2)
@@ -1039,7 +1045,7 @@ class TestExecution(unittest.TestCase):
         # Pre-seed a stale executed:true (e.g. from a previous run),
         # then fail the first plan command: execution started, so the
         # stale claim must be dropped and must not survive the failure.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         state = State()
         state.data["disks"] = {"manual": False, "disk": "sda",
                                "layout": {}, "plan": [["wipefs", "-a", "/dev/sda"]],
@@ -1055,7 +1061,7 @@ class TestExecution(unittest.TestCase):
         self.assertIsNot(state.data["disks"].get("executed"), True)
 
     def test_partition_count_mismatch_stops_before_swap(self):
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         state = State()
         result, fake, _printed = self._run(
             ui, state=state, fake=FakeDisksRunner(parted_text=PARTED_PRINT_3))
@@ -1068,7 +1074,7 @@ class TestExecution(unittest.TestCase):
 
     def test_mount_verification_failure(self):
         # Finalize -> Yes, intermediate menu: Mount now.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         state = State()
         result, fake, _printed = self._run(
             ui, state=state,
@@ -1085,7 +1091,7 @@ class TestExecution(unittest.TestCase):
         # Encrypt (5) only, no /home; Finalize; Yes; Mount now.
         # Mapper verification is in phase 2, so the intermediate
         # menu is shown before luksOpen runs.
-        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0), SEL(0)])
         state = State()
         result, fake, _printed = self._run(
             ui, state=state,
@@ -1101,7 +1107,7 @@ class TestExecution(unittest.TestCase):
         self.assertNotIn("executed", state.data["disks"])
 
     def test_dry_run_finalize_executes_nothing_and_returns_rc1(self):
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         state = State()
         fake = FakeDisksRunner()
         with unittest.mock.patch.object(runner.subprocess, "run") as sub_run, \
@@ -1116,10 +1122,10 @@ class TestExecution(unittest.TestCase):
         self.assertIn("[dry-run]", result.summary)
         self.assertIn("Nothing was executed", result.summary)
         # No numbered plan printed; the confirmation detail has the
-        # layout summary instead (menus_seen[2] is the confirmation,
+        # layout summary instead (menus_seen[3] is the confirmation,
         # rendered as sections -- Round 4 task 8).
         self.assertNotIn("1. wipefs", printed)
-        confirm_info = sections_text(ui.menus_seen[2])
+        confirm_info = sections_text(ui.menus_seen[3])
         self.assertIn("Disk: /dev/sda", confirm_info)
         self.assertIn("Commands:", confirm_info)
         self.assertNotIn("disks", state.data)
@@ -1228,10 +1234,10 @@ class TestExecution(unittest.TestCase):
         # Round 4 task 4: the Finalize confirmation carries the layout
         # summary AND the phase 1 command list (wipe -> partition ->
         # swap -> luksFormat -> unencrypted mkfs), never phase 2.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(ui, state=State())
         self.assertEqual(result.returncode, 0)
-        confirm_info = sections_text(ui.menus_seen[2])
+        confirm_info = sections_text(ui.menus_seen[3])
         # Layout summary is still there, above the command list...
         self.assertIn("Disk: /dev/sda", confirm_info)
         phase1, phase2 = split_plan(self._expected_plain_plan())
@@ -1250,11 +1256,11 @@ class TestExecution(unittest.TestCase):
     def test_finalize_confirmation_lists_encrypted_phase1_commands(self):
         # Encrypting: phase 1 ends at luksFormat + unencrypted mkfs --
         # no luksOpen, no mapper mkfs on the confirmation.
-        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(
             ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
         self.assertEqual(result.returncode, 0)
-        confirm_info = sections_text(ui.menus_seen[3])
+        confirm_info = sections_text(ui.menus_seen[4])
         phase1, phase2 = split_plan(self._encrypted_plan())
         for cmd in phase1:
             self.assertIn(shlex.join(cmd), confirm_info)
@@ -1270,10 +1276,10 @@ class TestExecution(unittest.TestCase):
         # draw the sections left-aligned, separated by -------- lines,
         # with the Yes/No menu box below (see the real backend
         # rendering tests).
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(ui, state=State())
         self.assertEqual(result.returncode, 0)
-        entry = ui.menus_seen[2]
+        entry = ui.menus_seen[3]
         self.assertEqual(entry[2], [])  # no flat info lines any more
         sections = entry[4]
         self.assertEqual(len(sections), 3)
@@ -1311,10 +1317,10 @@ class TestExecution(unittest.TestCase):
         # Round 4 task 8: with encryption off the phase 1 header must
         # not mention LUKS at all -- and neither does anything else on
         # the confirmation screen.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(ui, state=State())
         self.assertEqual(result.returncode, 0)
-        info = sections_text(ui.menus_seen[2])
+        info = sections_text(ui.menus_seen[3])
         self.assertIn("Phase 1 commands (wipe, partition, swap, "
                       "unencrypted filesystems):", info)
         self.assertNotIn("LUKS", info)
@@ -1325,11 +1331,11 @@ class TestExecution(unittest.TestCase):
         # Round 4 task 8/9: with encryption on the header lists LUKS
         # format, and "Commands:" counts the (different) phase 1 list.
         # Round 4 task 9: the confirmation has three sections.
-        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(
             ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
         self.assertEqual(result.returncode, 0)
-        entry = ui.menus_seen[3]
+        entry = ui.menus_seen[4]
         self.assertEqual(entry[2], [])  # no flat info lines any more
         sections = entry[4]
         self.assertEqual(len(sections), 3)
@@ -1352,10 +1358,10 @@ class TestExecution(unittest.TestCase):
         # and adds the phase 2 command list, so "Mount now" commits to
         # exactly what is shown. Round 4 task 7: both arrive as
         # unboxed info sections (status block, command block).
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(ui, state=State())
         self.assertEqual(result.returncode, 0)
-        sections = ui.menus_seen[3][4]
+        sections = ui.menus_seen[4][4]
         info = "\n".join(line for section in sections for line in section)
         self.assertIn("Phase 1 complete for /dev/sda", info)
         self.assertIn("Mount now will run these commands:", info)
@@ -1370,11 +1376,11 @@ class TestExecution(unittest.TestCase):
     def test_intermediate_menu_lists_encrypted_phase2_commands(self):
         # Encrypting: phase 2 starts with luksOpen, then the encrypted
         # mkfs on the mapper devices, then mkdir/mounts.
-        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(
             ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
         self.assertEqual(result.returncode, 0)
-        sections = ui.menus_seen[4][4]
+        sections = ui.menus_seen[5][4]
         info = "\n".join(line for section in sections for line in section)
         self.assertIn("Phase 1 complete for /dev/sda", info)
         _phase1, phase2 = split_plan(self._encrypted_plan())
@@ -1390,10 +1396,10 @@ class TestExecution(unittest.TestCase):
         # ``--------`` lines above the menu box). The menu items and
         # their handling are unchanged (task 6), and the ignored quit
         # key gets the exit-availability hint.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(ui, state=State())
         self.assertEqual(result.returncode, 0)
-        seen = ui.menus_seen[3]
+        seen = ui.menus_seen[4]
         self.assertEqual(seen[1], ["Mount now", "Back to partitioning",
                                    "Shell escape"])
         sections = seen[4]
@@ -1409,10 +1415,10 @@ class TestExecution(unittest.TestCase):
         # Round 4 task 7 LUKS fix: without encryption the intermediate
         # menu info must not mention LUKS (or unlocking) at all -- the
         # old text hardcoded "LUKS formatting" regardless of the choice.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(ui, state=State())
         self.assertEqual(result.returncode, 0)
-        sections = ui.menus_seen[3][4]
+        sections = ui.menus_seen[4][4]
         info = "\n".join(line for section in sections for line in section)
         self.assertIn("Phase 1 complete for /dev/sda", info)
         self.assertNotIn("LUKS", info)
@@ -1422,11 +1428,11 @@ class TestExecution(unittest.TestCase):
     def test_intermediate_info_encrypted_variant_mentions_luks(self):
         # With encryption the status block does mention LUKS formatting
         # and the phase 2 unlock.
-        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(
             ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
         self.assertEqual(result.returncode, 0)
-        status = "\n".join(ui.menus_seen[4][4][0])
+        status = "\n".join(ui.menus_seen[5][4][0])
         self.assertIn("LUKS formatting", status)
         self.assertIn("LUKS unlock", status)
 
@@ -1447,7 +1453,7 @@ class TestExecution(unittest.TestCase):
         # the disks step gets the same disks-<timestamp>.log, the file
         # exists, no per-command files are created, and the result's
         # log_path (what View log pages) is the step log.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         fake = FakeDisksRunner()
         # Run inline so the log files are still there for inspection
         # (self._run deletes its temp dir on return).
@@ -1470,7 +1476,7 @@ class TestExecution(unittest.TestCase):
     def test_dry_run_writes_one_step_log_and_nothing_else(self):
         # Dry-run stays clean: no command runs, but the dry-run notice
         # is appended to the one step log -- and nothing else is created.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         fake = FakeDisksRunner()
         # Run inline so the log files are still there for inspection
         # (self._run deletes its temp dir on return).
@@ -1488,7 +1494,7 @@ class TestExecution(unittest.TestCase):
             text = result.log_path.read_text(encoding="utf-8")
             self.assertIn("[dry-run]", text)
         # The confirmation still shows layout summary + phase 1 commands.
-        confirm_info = sections_text(ui.menus_seen[2])
+        confirm_info = sections_text(ui.menus_seen[3])
         self.assertIn("wipefs -a /dev/sda", confirm_info)
 
     def test_split_plan_unencrypted_at_first_mkdir(self):
@@ -1535,7 +1541,7 @@ class TestExecution(unittest.TestCase):
 
     def test_cryptsetup_announcements_passed_to_runner(self):
         # Encrypt only (no /home); Finalize -> Yes -> Mount now.
-        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, fake, _printed = self._run(ui, state=State())
         self.assertEqual(result.returncode, 0)
         announced = {tuple(cmd): ann for cmd, ann in fake.announces}
@@ -1554,7 +1560,7 @@ class TestExecution(unittest.TestCase):
     def test_intermediate_menu_back_returns_to_editor(self):
         # Finalize -> Yes -> Back to partitioning (1) -> editor Back
         # (9) -> drive screen -> Back -> StepBack (Round 4 task 6).
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(1), SEL(9), SEL(3)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(1), SEL(9), SEL(3)])
         state = State()
         fake = FakeDisksRunner()
         with self.assertRaises(StepBack):
@@ -1565,17 +1571,17 @@ class TestExecution(unittest.TestCase):
         # The intermediate menu was shown with the three setup-screen
         # options (no Quit -- Round 4 task 6), and the editor was
         # re-shown after Back.
-        self.assertEqual(ui.menus_seen[3][1],
+        self.assertEqual(ui.menus_seen[4][1],
                          ["Mount now", "Back to partitioning",
                           "Shell escape"])
-        self.assertEqual(len(ui.menus_seen), 6)  # + drive screen again
+        self.assertEqual(len(ui.menus_seen), 7)  # + drive screen again
 
     def test_intermediate_menu_quit_key_ignored_no_exit_path(self):
         # Round 4 task 6: the intermediate menu is a setup screen with
         # no exit path -- the quit key is ignored and the menu is
         # re-shown. Leaving via Back to partitioning records
         # partitioned only.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), MenuResult("quit"),
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), MenuResult("quit"),
                           SEL(1), SEL(9), SEL(3)])
         state = State()
         fake = FakeDisksRunner()
@@ -1585,13 +1591,13 @@ class TestExecution(unittest.TestCase):
         self.assertTrue(state.data["disks"]["partitioned"])
         self.assertNotIn("executed", state.data["disks"])
         # The menu was re-shown after the ignored quit key.
-        self.assertEqual(ui.menus_seen[4][1],
+        self.assertEqual(ui.menus_seen[5][1],
                          ["Mount now", "Back to partitioning",
                           "Shell escape"])
 
     def test_intermediate_menu_shell_escape_then_mount(self):
         # Intermediate: Shell escape (2), then Mount now (0) again.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(2), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(2), SEL(0)])
         state = State()
         with unittest.mock.patch.object(runner, "run_shell", return_value=0) as shell:
             result, fake, _printed = self._run(ui, state=state)
@@ -1604,7 +1610,7 @@ class TestExecution(unittest.TestCase):
             "/dev/sda4 on /mnt/gentoo type xfs (rw)\n"
             "/dev/sda1 on /mnt/gentoo/efi type vfat (rw)\n"
             "/dev/sda2 on /mnt/gentoo/boot type ext4 (rw)\n")
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         state = State()
         result, fake, _printed = self._run(
             ui, state=state,
@@ -1629,7 +1635,7 @@ class TestExecution(unittest.TestCase):
                       fake.events[:pre])
 
     def test_preflight_skips_mappers_not_open(self):
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, fake, _printed = self._run(ui, state=State(),
                                            fake=FakeDisksRunner())
         self.assertEqual(result.returncode, 0)
@@ -1639,7 +1645,7 @@ class TestExecution(unittest.TestCase):
 
     def test_preflight_umount_failure_stops_before_partitioning(self):
         mount_text = "/dev/sda4 on /mnt/gentoo type xfs (rw)\n"
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         state = State()
         result, fake, _printed = self._run(
             ui, state=state,
@@ -1654,7 +1660,7 @@ class TestExecution(unittest.TestCase):
         # Encrypt only; Finalize; Yes; Back to partitioning (1);
         # editor Back (9) -> drive -> Back -> StepBack. Phase 1 must
         # format only.
-        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(1), SEL(9), SEL(3)])
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0), SEL(1), SEL(9), SEL(3)])
         state = State()
         fake = FakeDisksRunner()
         with self.assertRaises(StepBack):
@@ -1703,7 +1709,7 @@ class TestExecution(unittest.TestCase):
             "/dev/sda3                              partition    8388604    0    -2\n"
             "/dev/sdb1                              partition    1048572    0    -3\n")
         mount_text = "/dev/sda1 on /boot/efi type vfat (rw)\n"
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, fake, _printed = self._run(
             ui, state=State(),
             fake=FakeDisksRunner(swaps_text=swaps_text, mount_text=mount_text))
@@ -1721,7 +1727,7 @@ class TestExecution(unittest.TestCase):
         swaps_text = (
             "Filename                Type       Size    Used    Priority\n"
             "/dev/sda3                              partition    8388604    0    -2\n")
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         state = State()
         result, fake, _printed = self._run(
             ui, state=state,
@@ -1741,7 +1747,7 @@ class TestExecution(unittest.TestCase):
             "/dev/sda3                              partition    8388604    0    -2\n"
             "/dev/sdb1                              partition    1048572    0    -3\n"
             "/swapfile                              file     2097148    0    -2\n")
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, fake, _printed = self._run(
             ui, state=State(), swaps_reader=lambda: swaps_text)
         self.assertEqual(result.returncode, 0)
@@ -1757,7 +1763,7 @@ class TestExecution(unittest.TestCase):
         # before any plan command, not be treated as "no swap".
         def unreadable():
             raise OSError("No such file or directory: /proc/swaps")
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         state = State()
         result, fake, _printed = self._run(
             ui, state=state, swaps_reader=unreadable)
@@ -1803,6 +1809,367 @@ class TestExecution(unittest.TestCase):
                     self._run(ui, state=state)
                 self.assertFalse(any("previewed" in line
                                      for line in ui.menus_seen[0][2]))
+
+
+class TestBtrfsSubvolumesPlan(unittest.TestCase):
+    """Round 4 task 11: subvolume dance in the phase 2 command list.
+
+    Both root and home btrfs -> subvolumes ``@`` (root) and ``@home``
+    (home), created with the mount/create/umount/remount sequence; any
+    other combination -> no subvolume commands at all (the omission
+    notice covers the UI side; see TestSubvolumeOmissionNotice).
+    """
+
+    def _layout(self, *, root_fs="xfs", home_fs=None, home_enabled=False,
+                encrypt=False):
+        disk = make_disk()
+        layout = default_layout(disk, parse_meminfo_kib(MEMINFO_16G))
+        layout.root.filesystem = root_fs
+        if home_enabled:
+            layout.home = PartitionSpec(home_fs or "xfs", 20480, enabled=True)
+        else:
+            layout.home.enabled = False
+        layout.encrypt = encrypt
+        return disk, layout
+
+    def test_both_btrfs_helper_truth_table(self):
+        self.assertFalse(both_btrfs(self._layout()[1]))  # xfs, home off
+        self.assertFalse(both_btrfs(self._layout(root_fs="btrfs")[1]))
+        self.assertFalse(
+            both_btrfs(self._layout(home_fs="btrfs", home_enabled=True)[1]))
+        self.assertFalse(
+            both_btrfs(self._layout(root_fs="btrfs", home_fs="xfs",
+                                     home_enabled=True)[1]))
+        self.assertTrue(
+            both_btrfs(self._layout(root_fs="btrfs", home_fs="btrfs",
+                                     home_enabled=True)[1]))
+
+    def test_plain_both_btrfs_phase2_sequence(self):
+        disk, layout = self._layout(root_fs="btrfs", home_fs="btrfs",
+                                     home_enabled=True)
+        plan = build_plan(disk, layout)
+        phase1, phase2 = split_plan(plan)
+        self.assertEqual(phase1 + phase2, plan)
+        self.assertEqual(phase2, [
+            ["mkdir", "-p", "/mnt/gentoo"],
+            ["mount", "/dev/sda5", "/mnt/gentoo"],
+            ["btrfs", "subvolume", "create", "/mnt/gentoo/@"],
+            ["umount", "/mnt/gentoo"],
+            ["mount", "-o", "subvol=@", "/dev/sda5", "/mnt/gentoo"],
+            ["mkdir", "-p", "/mnt/gentoo/efi", "/mnt/gentoo/boot",
+             "/mnt/gentoo/home"],
+            ["mount", "/dev/sda1", "/mnt/gentoo/efi"],
+            ["mount", "/dev/sda2", "/mnt/gentoo/boot"],
+            ["mount", "/dev/sda4", "/mnt/gentoo/home"],
+            ["btrfs", "subvolume", "create", "/mnt/gentoo/home/@home"],
+            ["umount", "/mnt/gentoo/home"],
+            ["mount", "-o", "subvol=@home", "/dev/sda4",
+             "/mnt/gentoo/home"],
+        ])
+        # Phase 1 is untouched by the subvolume dance.
+        self.assertIn(["mkfs.btrfs", "/dev/sda4"], phase1)
+        self.assertIn(["mkfs.btrfs", "/dev/sda5"], phase1)
+
+    def test_encrypted_both_btrfs_phase2_sequence(self):
+        disk, layout = self._layout(root_fs="btrfs", home_fs="btrfs",
+                                     home_enabled=True, encrypt=True)
+        plan = build_plan(disk, layout)
+        phase1, phase2 = split_plan(plan)
+        self.assertEqual(phase1 + phase2, plan)
+        # The dance runs on the /dev/mapper devices, after luksOpen and
+        # the encrypted mkfs (lead decision: same dance as plain).
+        self.assertEqual(phase2, [
+            ["cryptsetup", "luksOpen", "/dev/sda4", "home"],
+            ["cryptsetup", "luksOpen", "/dev/sda5", "root"],
+            ["mkfs.btrfs", "/dev/mapper/home"],
+            ["mkfs.btrfs", "/dev/mapper/root"],
+            ["mkdir", "-p", "/mnt/gentoo"],
+            ["mount", "/dev/mapper/root", "/mnt/gentoo"],
+            ["btrfs", "subvolume", "create", "/mnt/gentoo/@"],
+            ["umount", "/mnt/gentoo"],
+            ["mount", "-o", "subvol=@", "/dev/mapper/root",
+             "/mnt/gentoo"],
+            ["mkdir", "-p", "/mnt/gentoo/efi", "/mnt/gentoo/boot",
+             "/mnt/gentoo/home"],
+            ["mount", "/dev/sda1", "/mnt/gentoo/efi"],
+            ["mount", "/dev/sda2", "/mnt/gentoo/boot"],
+            ["mount", "/dev/mapper/home", "/mnt/gentoo/home"],
+            ["btrfs", "subvolume", "create", "/mnt/gentoo/home/@home"],
+            ["umount", "/mnt/gentoo/home"],
+            ["mount", "-o", "subvol=@home", "/dev/mapper/home",
+             "/mnt/gentoo/home"],
+        ])
+
+    def test_no_subvolume_commands_unless_both_btrfs(self):
+        # The lead's literal condition: subvolumes only when BOTH root
+        # and home are btrfs. Every other combination gets plain mounts
+        # and no btrfs/umount/subvol commands anywhere in the plan.
+        combos = [
+            {"root_fs": "xfs"},                                    # off
+            {"root_fs": "btrfs"},                                    # root only
+            {"root_fs": "xfs", "home_fs": "btrfs", "home_enabled": True},
+            {"root_fs": "btrfs", "home_fs": "xfs", "home_enabled": True},
+            {"root_fs": "xfs", "home_fs": "xfs", "home_enabled": True},
+        ]
+        for encrypt in (False, True):
+            for combo in combos:
+                with self.subTest(encrypt=encrypt, **combo):
+                    disk, layout = self._layout(**combo, encrypt=encrypt)
+                    self.assertFalse(both_btrfs(layout))
+                    plan = build_plan(disk, layout)
+                    self.assertFalse(
+                        any(c[0] == "btrfs" for c in plan), plan)
+                    self.assertFalse(
+                        any(c[0] == "umount" for c in plan), plan)
+                    self.assertFalse(
+                        any("subvol=" in part for c in plan for part in c),
+                        plan)
+
+    def test_both_btrfs_plan_has_the_dance_and_nothing_else_new(self):
+        # Positive control for the negative test above: only the root
+        # and home mounts are replaced by 4-command dances; everything
+        # else (ESP, /boot, swap, mkdirs) is unchanged.
+        disk, layout = self._layout(root_fs="btrfs", home_fs="btrfs",
+                                     home_enabled=True)
+        plan = build_plan(disk, layout)
+        dances = [c for c in plan if c[0] == "btrfs"]
+        self.assertEqual(dances, [
+            ["btrfs", "subvolume", "create", "/mnt/gentoo/@"],
+            ["btrfs", "subvolume", "create", "/mnt/gentoo/home/@home"],
+        ])
+        self.assertEqual([c for c in plan if c[0] == "umount"],
+                         [["umount", "/mnt/gentoo"],
+                          ["umount", "/mnt/gentoo/home"]])
+        subvol_mounts = [c for c in plan
+                         if c[0] == "mount" and len(c) > 3]
+        self.assertEqual(subvol_mounts, [
+            ["mount", "-o", "subvol=@", "/dev/sda5", "/mnt/gentoo"],
+            ["mount", "-o", "subvol=@home", "/dev/sda4",
+             "/mnt/gentoo/home"],
+        ])
+
+
+class TestSubvolumeOmissionNotice(unittest.TestCase):
+    """Round 4 task 11: the notice window at Finalize.
+
+    Shown right before the plan-and-commands confirmation when the
+    layout is NOT both root+home btrfs; absent when both are btrfs.
+    Fully mocked like TestExecution: no real command is ever spawned.
+    """
+
+    def _step(self):
+        return DisksStep(
+            disk_fetcher=lambda ctx: [make_disk()],
+            meminfo_reader=lambda: MEMINFO_16G,
+            swaps_reader=lambda: "")
+
+    def _run(self, ui, *, state=None, fake=None, patches=()):
+        fake = fake if fake is not None else FakeDisksRunner()
+        stack = contextlib.ExitStack()
+        tmp = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(unittest.mock.patch.object(
+            runner, "run_command", fake.run_command))
+        stack.enter_context(unittest.mock.patch.object(
+            runner, "capture_command", fake.capture_command))
+        for patcher in patches:
+            stack.enter_context(patcher)
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        try:
+            result = self._step().run(
+                make_ctx(tmp, ui, state=state if state is not None else State()))
+        finally:
+            stack.close()
+        return result, fake
+
+    @staticmethod
+    def _notice_entries(ui):
+        return [entry for entry in ui.menus_seen if entry[0] == "Notice"]
+
+    def test_notice_shown_for_default_layout(self):
+        # Default layout (root xfs, home off) -> notice, pre-selected
+        # on Back; Continue proceeds to the confirmation, which confirms.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
+        result, fake = self._run(ui)
+        self.assertEqual(result.returncode, 0)
+        notices = self._notice_entries(ui)
+        self.assertEqual(len(notices), 1)
+        entry = notices[0]
+        self.assertEqual(entry[1], ["Continue", "Back"])
+        self.assertEqual(entry[3], 1)  # Back pre-selected (safe default)
+        self.assertIn(SUBVOLUME_OMISSION_NOTICE, entry[2])
+        # The notice comes right before the confirmation screen.
+        i_notice = ui.menus_seen.index(entry)
+        self.assertEqual(ui.menus_seen[i_notice + 1][0], "Confirmation")
+
+    def test_notice_shown_for_every_not_both_btrfs_layout(self):
+        # root btrfs + home off, root xfs + home btrfs, root btrfs +
+        # home xfs and the default all get the notice; only both-btrfs
+        # skips it (covered by the execution tests).
+        flows = {
+            "root-only-btrfs": [SEL(4)],                # cycle / once
+            "home-only-btrfs": [SEL(3), SEL(0), SEL(3), SEL(2)],
+            "neither-btrfs": [],
+        }
+        for name, editor_keys in flows.items():
+            with self.subTest(layout=name):
+                # Editor: [editor keys] -> Finalize (6) -> notice Back
+                # (1) -> editor Back (9) -> drive Back (3) -> StepBack.
+                ui = FakeDisksUI(
+                    [SEL(0)] + editor_keys + [SEL(6), SEL(1), SEL(9), SEL(3)],
+                    prompts=["20"] if name == "home-only-btrfs" else ())
+                with self.assertRaises(StepBack):
+                    self._run(ui)
+                notices = self._notice_entries(ui)
+                self.assertEqual(len(notices), 1, name)
+                self.assertIn(SUBVOLUME_OMISSION_NOTICE, notices[0][2])
+                # Back from the notice returns to the layout editor --
+                # no confirmation screen was shown.
+                titles = [entry[0] for entry in ui.menus_seen]
+                self.assertNotIn("Confirmation", titles)
+                i_notice = titles.index("Notice")
+                self.assertIn("Finalize (show plan and execute)",
+                              ui.menus_seen[i_notice + 1][1])
+
+    def test_notice_back_returns_to_editor_without_confirmation(self):
+        # Finalize -> notice Back -> editor re-shown -> Back -> drive
+        # -> Back -> StepBack. No command ever runs.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(1), SEL(9), SEL(3)])
+        fake = FakeDisksRunner()
+        with self.assertRaises(StepBack):
+            self._run(ui, fake=fake)
+        self.assertEqual(len(self._notice_entries(ui)), 1)
+        self.assertFalse(any(cmd[0] in ("btrfs", "umount", "wipefs")
+                             for cmd in fake.run_calls))
+
+    def test_notice_shell_escape_reshows_notice(self):
+        # Shell escape on the notice runs the shell and re-shows it;
+        # Continue then proceeds through confirmation and mounting.
+        ui = FakeDisksUI([SEL(0), SEL(6), MenuResult("shell"),
+                          SEL(0), SEL(0), SEL(0)])
+        with unittest.mock.patch.object(runner, "run_shell",
+                                        return_value=0) as shell:
+            result, fake = self._run(ui)
+        shell.assert_called_once()
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(len(self._notice_entries(ui)), 2)
+        self.assertTrue(any(cmd[0] == "mount" for cmd in fake.run_calls))
+
+
+class TestBtrfsSubvolumeExecution(unittest.TestCase):
+    """Round 4 task 11: executing a both-btrfs layout, fully mocked."""
+
+    def _step(self):
+        return DisksStep(
+            disk_fetcher=lambda ctx: [make_disk()],
+            meminfo_reader=lambda: MEMINFO_16G,
+            swaps_reader=lambda: "")
+
+    def _run(self, ui, *, fake=None, state=None):
+        fake = fake if fake is not None else FakeDisksRunner()
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command), \
+                contextlib.redirect_stdout(io.StringIO()) as buf:
+            result = self._step().run(
+                make_ctx(tmp, ui, state=state if state is not None else State()))
+        return result, fake, buf.getvalue()
+
+    # Editor walk to a both-btrfs layout: /home (3) -> Enable (0),
+    # prompt "20"; /home (3) -> cycle filesystem (2) -> btrfs;
+    # root cycle (4) -> btrfs; Finalize (6); confirm Yes (0);
+    # intermediate Mount now (0). No notice screen appears.
+    BOTH_BTRFS_EDITOR = [SEL(0), SEL(3), SEL(0), SEL(3), SEL(2), SEL(4)]
+
+    def test_plain_both_btrfs_full_run_order_and_mount_verification(self):
+        ui = FakeDisksUI(self.BOTH_BTRFS_EDITOR + [SEL(6), SEL(0), SEL(0)],
+                         prompts=["20"])
+        state = State()
+        result, fake, _printed = self._run(
+            ui, state=state,
+            fake=FakeDisksRunner(parted_text=PARTED_PRINT_5))
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(state.data["disks"]["executed"])
+        self.assertEqual(fake.run_calls, state.data["disks"]["plan"])
+        plan = state.data["disks"]["plan"]
+        # The dance is in the executed plan, in order, and the plan the
+        # editor confirmed is exactly the built both-btrfs plan.
+        disk = make_disk()
+        layout = default_layout(disk, parse_meminfo_kib(MEMINFO_16G))
+        layout.home = PartitionSpec("btrfs", 20480, enabled=True)
+        layout.root.filesystem = "btrfs"
+        self.assertEqual(plan, build_plan(disk, layout))
+        # No notice screen: both are btrfs.
+        self.assertFalse(any(entry[0] == "Notice"
+                             for entry in ui.menus_seen))
+        # The intermediate menu shows the phase 2 list -- including the
+        # subvolume dance -- so "Mount now" commits to exactly it.
+        intermediate = next(entry for entry in ui.menus_seen
+                            if entry[0] == "Mount now?")
+        info = "\n".join(line for section in intermediate[4]
+                          for line in section)
+        self.assertIn(shlex.join(["btrfs", "subvolume", "create",
+                                  "/mnt/gentoo/@"]), info)
+        self.assertIn(shlex.join(["mount", "-o", "subvol=@home",
+                                  "/dev/sda4", "/mnt/gentoo/home"]), info)
+        # Mount verification checks every mount command's target, in
+        # mount order -- including the subvol remounts (the mountpoint
+        # is the LAST argv element of an optioned mount command).
+        mount_checks = [cmd[2] for kind, cmd in fake.events
+                        if kind == "capture" and cmd[0] == "mountpoint"]
+        self.assertEqual(mount_checks, [
+            "/mnt/gentoo", "/mnt/gentoo", "/mnt/gentoo/efi",
+            "/mnt/gentoo/boot", "/mnt/gentoo/home", "/mnt/gentoo/home"])
+
+    def test_encrypted_both_btrfs_full_run_uses_mapper_devices(self):
+        # Same walk plus the encryption toggle (5) before Finalize.
+        ui = FakeDisksUI(self.BOTH_BTRFS_EDITOR + [SEL(5), SEL(6),
+                                                    SEL(0), SEL(0)],
+                         prompts=["20"])
+        state = State()
+        result, fake, _printed = self._run(
+            ui, state=state,
+            fake=FakeDisksRunner(parted_text=PARTED_PRINT_5))
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(state.data["disks"]["executed"])
+        self.assertEqual(fake.run_calls, state.data["disks"]["plan"])
+        plan = state.data["disks"]["plan"]
+        # The dance runs on the mapper devices, after luksOpen+mkfs.
+        self.assertIn(["btrfs", "subvolume", "create", "/mnt/gentoo/@"],
+                      plan)
+        self.assertIn(["mount", "-o", "subvol=@", "/dev/mapper/root",
+                       "/mnt/gentoo"], plan)
+        self.assertIn(["btrfs", "subvolume", "create",
+                       "/mnt/gentoo/home/@home"], plan)
+        self.assertIn(["mount", "-o", "subvol=@home", "/dev/mapper/home",
+                       "/mnt/gentoo/home"], plan)
+        # The subvolume commands sit after the luksOpen/mkfs block.
+        self.assertLess(plan.index(["cryptsetup", "luksOpen", "/dev/sda5",
+                                    "root"]),
+                        plan.index(["mount", "-o", "subvol=@",
+                                    "/dev/mapper/root", "/mnt/gentoo"]))
+
+    def test_subvolume_create_failure_stops_with_subvolumes_stage(self):
+        # A failing 'btrfs subvolume create' stops execution; the
+        # failure summary names the 'subvolumes' stage and nothing is
+        # recorded as executed.
+        # ...Finalize (6) -> confirm Yes (0) -> intermediate Mount now
+        # (0); phase 2 then fails at the first subvolume create.
+        ui = FakeDisksUI(self.BOTH_BTRFS_EDITOR + [SEL(6), SEL(0), SEL(0)],
+                         prompts=["20"])
+        state = State()
+        result, fake, _printed = self._run(
+            ui, state=state,
+            fake=FakeDisksRunner(
+                parted_text=PARTED_PRINT_5,
+                run_rc={("btrfs", "subvolume", "create",
+                        "/mnt/gentoo/@"): 1}))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(fake.run_calls[-1],
+                         ["btrfs", "subvolume", "create", "/mnt/gentoo/@"])
+        self.assertIn("subvolumes", result.summary)
+        # Phase 1 succeeded (partitioned recorded), phase 2 did not.
+        self.assertTrue(state.data["disks"]["partitioned"])
+        self.assertNotIn("executed", state.data["disks"])
 
 
 class TestPhaseBoundaryMarkers(unittest.TestCase):
@@ -1853,7 +2220,7 @@ class TestPhaseBoundaryMarkers(unittest.TestCase):
 
     def test_phase1_complete_marker_after_last_phase1_command(self):
         # drive -> Finalize -> Yes -> Mount now.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, fake, _logs, _texts, _paths = self._run(ui)
         self.assertEqual(result.returncode, 0)
         phase1, phase2 = split_plan(self._expected_plan())
@@ -1867,7 +2234,7 @@ class TestPhaseBoundaryMarkers(unittest.TestCase):
         self.assertEqual(runs_after, phase2)
 
     def test_mount_now_writes_phase2_marker_before_phase2_commands(self):
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, fake, _logs, _texts, _paths = self._run(ui)
         self.assertEqual(result.returncode, 0)
         _phase1, phase2 = split_plan(self._expected_plan())
@@ -1885,7 +2252,7 @@ class TestPhaseBoundaryMarkers(unittest.TestCase):
     def test_back_path_writes_no_phase2_marker(self):
         # Finalize -> Yes -> Back to partitioning (1) -> editor Back
         # (9) -> drive -> Back -> StepBack (Round 4 task 6).
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(1), SEL(9), SEL(3)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(1), SEL(9), SEL(3)])
         fake = FakeDisksRunner()
         with self.assertRaises(StepBack):
             self._run(ui, fake=fake)
@@ -1898,7 +2265,7 @@ class TestPhaseBoundaryMarkers(unittest.TestCase):
         # Round 4 task 6: the intermediate menu has no exit path --
         # the quit key is ignored and the menu re-shown; leaving via
         # Back writes no phase 2 marker either.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), MenuResult("quit"),
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), MenuResult("quit"),
                           SEL(1), SEL(9), SEL(3)])
         fake = FakeDisksRunner()
         with self.assertRaises(StepBack):
@@ -1911,7 +2278,7 @@ class TestPhaseBoundaryMarkers(unittest.TestCase):
     def test_phase1_failure_writes_no_markers(self):
         # A phase 1 failure must not produce a "phase 1 complete"
         # marker, and of course never a phase 2 one.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         result, fake, _logs, _texts, _paths = self._run(
             ui, fake=FakeDisksRunner(
                 run_rc={("wipefs", "-a", "/dev/sda"): 2}))
@@ -1920,7 +2287,7 @@ class TestPhaseBoundaryMarkers(unittest.TestCase):
         self.assertNotIn(("logmsg", self.MARKER_P2), fake.events)
 
     def test_markers_share_the_one_step_log_file(self):
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
         result, fake, log_files, log_texts, marker_paths = self._run(ui)
         self.assertEqual(result.returncode, 0)
         # Exactly one step log file for the whole run...
