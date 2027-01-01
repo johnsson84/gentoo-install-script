@@ -14,8 +14,10 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4 — fix round 2 **pushed** (2026-12-31),
-  **awaiting the lead's live check**. Not done until the lead confirms.
+- **Current round:** Round 4, task 3 (unlock in phase 2, command
+  visibility, busy-disk pre-flight) — **finalised**, coder starting.
+  (New task within Round 4, fresh max-3 loop; the lead agreed the
+  design 2027-01-01.)
   (Workflow clarified 2026-12-31: a lead report is discussion, not a
   go-ahead; a fix starts a new task within the same round, fresh
   max-3 loop, only on explicit go-ahead.)
@@ -587,6 +589,60 @@ implemented until the lead agrees.
      newline surfaces), announcements, phase split + intermediate
      menu choices, pre-flight unmount/close order, dry-run still
      executes nothing.
+- Safety: still simulated only. The lead re-tests 4b in the VM.
+
+### Round 4 — task 3: unlock in phase 2, visibility, busy-disk pre-flight
+
+- Status: **finalised** (2027-01-01) — coder starting.
+- Lead report (live check, 2027-01-01): first run went through, but
+  (a) encrypted partitions unlock in phase 1, (b) executed commands
+  are hard to see afterwards, (c) re-running without rebooting fails
+  with "device busy" even though nothing is mounted. Discussed with
+  the lead; design agreed 2027-01-01.
+- Decisions (lead, 2027-01-01):
+  - **Unlock in phase 2:** phase 1 = wipe, partition, swap,
+    `luksFormat` only (no `luksOpen`, no `mkfs` on mapper devices),
+    `mkfs` for unencrypted `/efi`/`/boot` only. Phase 2 = `luksOpen`
+    (with announcement) → `mkfs` on `/dev/mapper/*` → mount root →
+    subfolders → mount the rest. (Back-to-partitioning after phase 1
+    leaves LUKS containers unformatted; a re-run re-formats them.)
+  - **Visibility:** live `>>> <command>` headers on the real terminal
+    before every executed command, *and* a **View log** option on the
+    result screen (pager, TUI suspended). Shell history is not a
+    record — each shell escape is a fresh process. Logging is the
+    record; the log path is already shown on the result screen.
+  - **Busy disk:** pre-flight must also `swapoff` any active swap
+    device belonging to the target disk (the likely cause: swap from
+    the first run stays active, so partitioning fails even with no
+    mounts) and unmount this disk's partitions mounted *anywhere*,
+    not just under `/mnt/gentoo`. Stop on first pre-flight failure.
+- Tasks:
+  1. Split the plan at the first `luksOpen` (encrypted) or first
+     `mkdir`/`mount` (unencrypted): phase 1 ends after unencrypted
+     `mkfs`; phase 2 starts with `luksOpen` (+ mapper verification),
+     then encrypted `mkfs`, then mounts. Keep `modprobe dm_crypt`
+     in phase 1 (before `luksFormat`).
+  2. `runner.run_command` and `runner.capture_command` print a
+     `>>> <command>` header while suspended before executing
+     (dry-run already prints its own notice). Cryptsetup
+     `announce` text still prints before its header.
+  3. Result screen gains a **View log** item when `log_path` is set
+     (both success and failure): suspends the TUI, pages the log
+     (e.g. `less`), then returns to the result menu. Implement via
+     a `runner` helper so it is testable; dry-run never spawns it.
+  4. Pre-flight: parse `swaps` output and `swapoff` active swap
+     devices of the target disk; unmount any mountpoint whose
+     device is a partition of the target disk (deepest first).
+     Keep existing `/mnt/gentoo` unmount and LUKS-close behaviour.
+  5. Tests (mocked runner/capture only): phase split for encrypt
+     on/off, mapper verification in phase 2, command headers +
+     announcements, View log shown only when a log path exists and
+     returns to the result menu, pre-flight swapoff/unmount-anywhere
+     order and failure stop, dry-run executes nothing.
+- Safety: simulated only. The lead VM-tests after the push.
+
+---
+
 - Safety: still simulated only. The lead re-tests 4b in the VM.
 - Implementation notes: Finalize is confirmation-only with a layout
   summary in the detail; non-empty disks get a Continue/Back warning
