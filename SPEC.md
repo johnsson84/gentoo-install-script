@@ -14,20 +14,21 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4, task 4 (commands on screens + one log
-  per step) — **pushed** (2027-01-01), **awaiting the lead's live
-  check**. Not done until the lead confirms. Fresh max-3 loop; the
-  lead agreed the design 2027-01-01.
+- **Current round:** Round 4. Task 4 was live-checked by the lead
+  (2027-01-01): commands on both screens work, but the check
+  produced findings that are now tracked as **tasks 5, 6 and 7**
+  below (lead gave the go-ahead 2027-01-01). Task 4 itself stays
+  awaiting final confirmation once the fixes are live-checked.
+  Fresh max-3 loop per task.
   (Workflow clarified 2026-12-31: a lead report is discussion, not a
   go-ahead; a fix starts a new task within the same round, fresh
   max-3 loop, only on explicit go-ahead.)
-- **Open questions for the lead after the live check:** (1) should
-  explicit "phase 1 complete / phase 2 starting" markers be written
-  into the step log? (2) should the **finish screen** (end of the
-  whole install) also get a View log item? — task 4's decision text
-  mentions "result/finish screens" but only the result screen has it.
-- **Next step:** lead live-checks task 4 and reports back. Then
-  "The stage file" (Round 5). **Reminders:** if encryption was used,
+- **Open questions:** none outstanding — the lead answered both
+  (phase-boundary markers: implement + test = task 5; View log on
+  finish screens: kept, finish-screen items defined in task 6).
+- **Next step:** task 5 → task 6 → task 7 (each: coder → reviewer
+  → manager final check → commit/push dev → lead live check).
+  After that "The stage file" (Round 5). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -719,6 +720,108 @@ implemented until the lead agrees.
 - Manager final check: **passed** (2027-01-01) — 243 tests OK;
   AGENTS.md/SPEC.md/README.md untouched by workers; dev artifacts
   cleaned; nothing destructive executed.
+- Live check (lead, 2027-01-01): commands show on both screens and
+  phase 1 completion works, but the check produced findings — LUKS
+  text shown without encryption chosen (bug), shell escape from the
+  finish screen returns to the wrong screen (bug), exit from a
+  setup screen lands on a result screen with code 1 (bug), and the
+  lead wants visual separation of plan/commands/menu. Findings are
+  handled by tasks 5–7 below; task 4 stays awaiting final
+  confirmation.
+
+### Round 4 — task 5: phase-boundary log markers
+
+- Status: **finalised** (2027-01-01) — approved by the lead
+  ("we test 'a'"). Fresh max-3 loop.
+- Decision (lead, 2027-01-01): explicit phase-boundary markers go
+  into the step log.
+- Tasks:
+  1. After phase 1 of "Prepare the disks" succeeds (before the
+     intermediate menu), append a marker line to the step log, e.g.
+     `=== phase boundary: phase 1 complete for /dev/<disk> ===`;
+     when phase 2 starts, append `=== phase boundary: phase 2
+     starting ===`. Use the existing `log_message` plumbing (same
+     step log).
+  2. Tests: phase 1 success writes the phase-1-complete marker in
+     order (after the last phase 1 command, before phase 2 output);
+     choosing "Mount now" writes the phase-2-starting marker before
+     phase 2 commands; back/quit paths write no false markers; the
+     whole step still shares the one step log.
+- Safety: simulated only; lead live-checks after the push.
+
+### Round 4 — task 6: navigation model (start / setup / finish)
+
+- Status: **finalised** (2027-01-01) — approved by the lead
+  ("you can start the next task"). Fresh max-3 loop. Do after
+  task 5 (task 7 does the visual pass after this one).
+- Design (lead, 2027-01-01):
+  - Every step has: a **start screen**, optional **setup screen(s)**,
+    and a **finish screen**. Only the last screen of a step is a
+    real finish screen. The phase 1→2 middle screen in "Prepare the
+    disks" is a **setup screen**, not a finish screen.
+  - **Exit installer** exists ONLY on the main menu and on step
+    start screens. Exit asks for confirmation and saves state (the
+    restart flow offers reset — existing behaviour).
+  - Step **start screens**: Back → previous step (existing
+    confirmation rule), Escape to shell, Exit installer, and the
+    step's own action (start/run).
+  - **Setup screens** (everything after the start screen up to the
+    finish screen): Back → one screen back **within the current
+    step only**; Escape to shell; NO exit-installer option.
+  - **Finish screens**: View log (when a step log exists), Back →
+    this step's **start screen**, **Continue → next step's start
+    screen**, Escape to shell; NO exit-installer option.
+  - **Escape to shell on every screen**; after `exit` in the shell
+    the installer returns to **exactly the screen the user left**
+    (fixes Bug 1: today the finish screen returns to the step start
+    screen).
+  - Bug 2 (exit from the disk-chooser screen landing on a result
+    screen with code 1) is fixed by this model: setup screens have
+    no exit path.
+- Tasks:
+  1. Wizard/step navigation reworked to the start/setup/finish model
+    for the network step, disks step and placeholders, preserving
+    existing per-step logic and the no-forward-unless-done rule.
+  2. Shell-escape resume returns to the originating screen.
+  3. Finish screen items: View log / Back to step start / Continue
+    to next step's start / Escape to shell.
+  4. Tests: exit availability per screen type, back semantics
+    (within-step vs cross-step), shell-escape returns to the same
+    screen (start, setup, finish), finish screen items, no exit
+    path from setup/finish screens.
+- Safety: navigation only; simulated; lead live-checks after push.
+- Note: more special middle screens may appear in later rounds; the
+  model above is the default rule for them until the lead decides
+  otherwise.
+
+### Round 4 — task 7: visual pass (menu box, separators, alignment, LUKS text)
+
+- Status: **finalised** (2027-01-01) — approved by the lead.
+  Fresh max-3 loop. Do after task 6 (same files).
+- Design (lead, 2027-01-01):
+  - **Menu box**: double-line border (╔═╗/╚═╝ style) — the menu is
+    the only box.
+  - Info/plan/command text is NOT boxed. Instead: sections separated
+    by `--------` separator lines and **left-aligned to a common
+    left margin**. The wider the content lines, the further left the
+    block starts; menus (narrower) keep their own centred geometry.
+    Text wraps at the available width but **never mid-word**.
+  - The phase 1→2 screen shows: status info block, separator,
+    commands block, separator, menu box — each visually separated.
+  - **LUKS text fix**: the intermediate menu info must match the
+    chosen layout — with encryption: "…LUKS formatting…"; without:
+    no LUKS mention (bug: text at disks.py `_intermediate_menu`
+    hardcodes "LUKS formatting").
+- Tasks:
+  1. UI backends (curses + plain): double-lined menu box; helper for
+    boxed-free info sections with `--------` separators and common
+    left alignment; word-safe wrapping.
+  2. disks.py: intermediate menu restructured into the separated
+    sections; info text conditional on encryption choice.
+  3. Tests: separator presence/order, left alignment consistency,
+    no mid-word breaks, encrypted vs plain info text, menu box
+    rendering unchanged in item handling.
+- Safety: display only; simulated; lead live-checks after push.
 
 ---
 
