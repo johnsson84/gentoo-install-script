@@ -28,8 +28,8 @@ A new manager session should be able to pick up from this file alone.
   finish screens: kept, finish-screen items defined in task 6).
 - **Next step:** tasks 5–7 **pushed** and live-checked by the lead
   (menus/options good; LUKS fix verified). Task 8 (Finalize
-  confirmation screen structure) finalised in SPEC, coder starting.
-  After task 8's live check: "The stage file" (Round 5). Open
+  confirmation screen structure) **pushed**, awaiting the lead's
+  live check. After confirmation: "The stage file" (Round 5). Open
   suggestions recorded below (LUKS text in the Back-to-partitioning
   result summary; dynamic-vs-zero left margin; two pre-existing
   minors). **Reminders:** if encryption was used,
@@ -899,6 +899,20 @@ implemented until the lead agrees.
      header text encrypted vs plain, Commands count = phase 1 count,
      box below sections; existing tests updated, none weakened.
 - Safety: display only; simulated; lead live-checks after push.
+- Status: **pushed** (2027-01-01), awaiting the lead's live check.
+- Implementation notes: `layout_summary_lines` now takes `phase1`
+  (Commands count = phase 1 only); `_confirm` gained an optional
+  `info_sections` parameter (manual-flow path unchanged); the
+  Finalize confirmation renders two sections — prompt + layout
+  summary, then phase 1 commands with the WIPES/dry-run warning as
+  the last line — header adapts to encryption. 287 tests (+5).
+- Review verdict: **PASS** (2027-01-01, first attempt). Judgment
+  calls noted: warning line inside the commands section (2
+  separators total); summary line indentation collapsed to margin 0
+  by task 7's word-safe wrapping (consistent with the intermediate
+  screen).
+- Manager final check: **passed** (2027-01-01) — 287 tests OK;
+  docs untouched by workers; artifacts cleaned; nothing destructive.
 
 ---
 

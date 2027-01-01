@@ -624,8 +624,15 @@ def parse_swaps(text: str) -> list[str]:
     return devices
 
 
-def layout_summary_lines(disk: Disk, layout: DiskLayout, plan: list[list[str]]) -> list[str]:
-    """Human-readable layout summary for the Finalize confirmation."""
+def layout_summary_lines(disk: Disk, layout: DiskLayout,
+                        phase1: list[list[str]]) -> list[str]:
+    """Human-readable layout summary for the Finalize confirmation.
+
+    ``phase1`` is the phase 1 command list -- what the confirmation's
+    command section shows. The "Commands:" line counts it (Round 4
+    task 8: the phase 1 count, matching the list below the summary),
+    not the whole plan (phase 1 + phase 2).
+    """
     size = disk.size_text or format_mib(disk.size_mib)
     home = ("off" if not layout.home.enabled else
             f"{layout.home.filesystem}, {format_mib(layout.home.size_mib or 0)}")
@@ -638,7 +645,7 @@ def layout_summary_lines(disk: Disk, layout: DiskLayout, plan: list[list[str]]) 
         f"  /home: {home}",
         f"  /: {layout.root.filesystem}, {format_mib(root_size_mib(disk, layout))}",
         f"  Encrypt?: {'yes' if layout.encrypt else 'no'}",
-        f"  Commands: {len(plan)}",
+        f"  Commands: {len(phase1)}",
     ]
 
 
@@ -1264,17 +1271,32 @@ class DisksStep(Step):
     def _shell_escape(self, ctx: StepContext) -> None:
         runner.run_shell(suspend=ctx.suspended, dry_run=ctx.dry_run)
 
-    def _confirm(self, ctx: StepContext, prompt: str, *, detail: str = "") -> bool:
+    def _confirm(self, ctx: StepContext, prompt: str, *, detail: str = "",
+                 info_sections: list | None = None) -> bool:
         """Yes/No confirmation (default No); shell escapes re-ask.
 
         ``detail`` may contain newlines; each line becomes its own
         info line so multi-line summaries (e.g. the layout summary)
         render correctly in both UI backends.
+
+        Round 4 task 8: ``info_sections`` instead renders the screen
+        as unboxed left-aligned sections separated by ``--------``
+        lines -- the structured look of the intermediate menu -- with
+        the Yes/No menu box BELOW all sections. ``prompt`` becomes the
+        first line of the first section. When ``info_sections`` is
+        given, ``detail`` is ignored.
         """
-        info = [prompt] + (detail.splitlines() if detail else [])
+        if info_sections:
+            sections = [list(section) for section in info_sections]
+            sections[0] = [prompt] + sections[0]
+            info: list[str] = []
+        else:
+            sections = None
+            info = [prompt] + (detail.splitlines() if detail else [])
         while True:
             outcome = ctx.ui.show_menu(
-                (), "Confirmation", ["Yes", "No"], info_lines=info, selected=1)
+                (), "Confirmation", ["Yes", "No"], info_lines=info,
+                info_sections=sections, selected=1)
             if outcome.kind == "select":
                 return outcome.index == 0
             if outcome.kind == "shell":
@@ -1575,32 +1597,43 @@ class DisksStep(Step):
                     # No plan printing before confirmation: the layout
                     # menu is already the plan, and anything printed
                     # while suspended is overwritten by the TUI redraw.
-                    # Finalize is just Yes/No, with the layout summary
-                    # in the confirmation detail.
-                    summary_lines = layout_summary_lines(disk, layout, plan)
+                    # Finalize is confirmation-only, rendered as two
+                    # unboxed sections (Round 4 task 8, the structured
+                    # look of the intermediate menu): the layout summary
+                    # (section 1) and the phase 1 command list (section
+                    # 2, with the confirmation warning as its last
+                    # line); the Yes/No menu box sits below the
+                    # sections.
                     phase1, _phase2 = split_plan(plan)
-                    command_lines = command_list_lines(
-                        "Phase 1 commands (wipe, partition, swap, "
-                        "LUKS format, unencrypted filesystems):", phase1)
-                    if ctx.dry_run:
-                        detail_lines = summary_lines + command_lines + [
-                            "[dry-run] Finalize in dry-run mode executes "
-                            "nothing -- the layout summary and phase 1 "
-                            "commands above are all that is shown; the "
-                            "step will not be marked completed.",
-                        ]
+                    summary_lines = layout_summary_lines(disk, layout, phase1)
+                    # The header adapts to the layout: no LUKS mention
+                    # when encryption is off.
+                    if layout.encrypt:
+                        header = ("Phase 1 commands (wipe, partition, "
+                                  "swap, LUKS format, unencrypted "
+                                  "filesystems):")
                     else:
-                        detail_lines = summary_lines + command_lines + [
-                            f"Confirming WIPES /dev/{disk.name} and "
-                            "executes every command on the real terminal. "
-                            "If encrypting, cryptsetup prompts for the "
-                            "passphrase there (never in the TUI, never "
-                            "stored). A failure stops immediately; "
-                            "retrying re-executes the full plan from "
-                            "the start.",
-                        ]
+                        header = ("Phase 1 commands (wipe, partition, "
+                                  "swap, unencrypted filesystems):")
+                    command_lines = command_list_lines(header, phase1)
+                    if ctx.dry_run:
+                        warning = ("[dry-run] Finalize in dry-run mode "
+                                   "executes nothing -- the layout summary "
+                                   "and phase 1 commands above are all "
+                                   "that is shown; the step will not be "
+                                   "marked completed.")
+                    else:
+                        warning = (f"Confirming WIPES /dev/{disk.name} and "
+                                   "executes every command on the real "
+                                   "terminal. If encrypting, cryptsetup "
+                                   "prompts for the passphrase there "
+                                   "(never in the TUI, never stored). A "
+                                   "failure stops immediately; retrying "
+                                   "re-executes the full plan from the "
+                                   "start.")
+                    sections = [summary_lines, command_lines + [warning]]
                     if self._confirm(ctx, "Finalize this layout?",
-                                     detail="\n".join(detail_lines)):
+                                     info_sections=sections):
                         if ctx.dry_run:
                             return self._result(
                                 ctx, returncode=1,

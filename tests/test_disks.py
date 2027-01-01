@@ -8,6 +8,11 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+try:
+    import curses as _curses
+except ImportError:  # pragma: no cover -- mirrors ui.py's guard
+    _curses = None
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gentoo_install import runner  # noqa: E402
@@ -24,7 +29,9 @@ from gentoo_install.steps.disks import (  # noqa: E402
     parse_size_mib, parted_print_command, partition_device, root_size_mib,
     split_plan, swap_default_gib, validate_layout,
 )
-from gentoo_install.ui import MenuResult, QUIT_HINT  # noqa: E402
+from gentoo_install.ui import (  # noqa: E402
+    MenuResult, QUIT_HINT, SECTION_SEPARATOR,
+)
 from gentoo_install.wizard import StepBack, StepContext  # noqa: E402
 
 SEL = lambda i: MenuResult("select", i)  # noqa: E731
@@ -202,7 +209,8 @@ class FakeDisksUI:
                                 list(kwargs.get("info_lines", ())),
                                 kwargs.get("selected", 0),
                                 [list(section)
-                                 for section in kwargs.get("info_sections", ())],
+                                 for section in (kwargs.get("info_sections")
+                                                or ())],
                                 kwargs.get("quit_hint")))
         return self._menus.pop(0)
 
@@ -216,7 +224,48 @@ class FakeDisksUI:
         pass
 
 
+def sections_text(entry):
+    """Join every line of a FakeDisksUI recording's info sections.
+
+    ``entry`` is one ``ui.menus_seen`` tuple; index 4 is the recorded
+    ``info_sections``. Round 4 task 8: screens rendered as sections
+    pass no flat ``info_lines``, so assertions read the sections.
+    """
+    return "\n".join(line for section in entry[4] for line in section)
+
+
+class FakeKeysStdscr:
+    """Minimal stdscr stand-in: records addstr calls, replays queued keys.
+
+    Mirrors tests.test_ui's FakeStdscr + its getch key queue, kept local
+    so this test module stays independent of other test modules.
+    """
+
+    def __init__(self, rows, cols, keys=()):
+        self._rows, self._cols = rows, cols
+        self._keys = list(keys)
+        self.calls = []  # (y, x, text, attr)
+
+    def getmaxyx(self):
+        return (self._rows, self._cols)
+
+    def erase(self):
+        pass
+
+    def refresh(self):
+        pass
+
+    def addstr(self, y, x, text, attr=0):
+        self.calls.append((y, x, text, attr))
+
+    def getch(self):
+        if not self._keys:
+            raise AssertionError("no more queued keys")
+        return self._keys.pop(0)
+
+
 class TestParseSizeMib(unittest.TestCase):
+
     def test_human_suffixes(self):
         self.assertEqual(parse_size_mib("2G"), 2048)
         self.assertEqual(parse_size_mib("512M"), 512)
@@ -551,8 +600,9 @@ class TestEditorInteractions(unittest.TestCase):
         self.assertIn("verified", result.summary.lower())
         # No numbered plan is printed before confirmation any more.
         self.assertNotIn("1. wipefs", printed)
-        # The confirmation detail carries the layout summary instead.
-        confirm_info = "\n".join(ui.menus_seen[2][2])
+        # The confirmation carries the layout summary as an unboxed
+        # section (Round 4 task 8), not flat info lines.
+        confirm_info = sections_text(ui.menus_seen[2])
         for expected in ("Disk: /dev/sda", "/efi:", "/boot:", "swap:",
                          "/home:", "/:", "Encrypt?", "Commands:", "WIPES"):
             self.assertIn(expected, confirm_info, confirm_info)
@@ -723,6 +773,129 @@ class TestEditorViaRealPlainTextUI(unittest.TestCase):
         self.assertEqual(state.data["disks"]["disk"], "sda")
         self.assertTrue(state.data["disks"]["partitioned"])
         self.assertTrue(state.data["disks"]["executed"])
+
+    def test_finalize_confirmation_rendered_as_sections_with_box_below(self):
+        # Round 4 task 8 (plain backend): through the real plain-text
+        # backend, the confirmation shows the two sections left-aligned
+        # and separated by -------- lines, with the Yes/No menu box
+        # BELOW all sections -- the intermediate screen's look.
+        from gentoo_install.ui import PLAIN_FOOTER_HINT, PlainTextUI
+        answers = iter(["1", "7", "1", "1"])  # drive, Finalize, Yes, Mount
+        buf = io.StringIO()
+        ui = PlainTextUI(input_func=lambda _prompt: next(answers),
+                         print_func=lambda *a, **k: print(*a, file=buf),
+                         size_func=lambda: (40, 80))
+        fake = FakeDisksRunner()
+        step = DisksStep(disk_fetcher=lambda ctx: [make_disk()],
+                         meminfo_reader=lambda: MEMINFO_16G,
+                         swaps_reader=lambda: fake.swaps_text)
+        state = State()
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command):
+            result = step.run(make_ctx(tmp, ui, state=state))
+        self.assertEqual(result.returncode, 0)
+        lines = buf.getvalue().splitlines()
+        footers = [i for i, ln in enumerate(lines)
+                   if ln == PLAIN_FOOTER_HINT]
+        # Screens: drive, editor, confirmation, intermediate menu.
+        self.assertGreaterEqual(len(footers), 3)
+        confirm = lines[footers[1] + 1:footers[2]]
+        # The confirmation content: prompt + summary, separator, phase 1
+        # commands + warning, separator, then the menu box.
+        self.assertIn("Finalize this layout?", confirm)
+        self.assertEqual(confirm.count(SECTION_SEPARATOR), 2)
+        plan = build_plan(make_disk(),
+                          default_layout(make_disk(),
+                                         parse_meminfo_kib(MEMINFO_16G)))
+        phase1, phase2 = split_plan(plan)
+        self.assertIn(f"Commands: {len(phase1)}", confirm)  # wrapped: unindented
+        self.assertNotIn(f"Commands: {len(phase1) + len(phase2)}", confirm)
+        i_disk = confirm.index("Disk: /dev/sda (512G)")
+        i_sep1 = confirm.index(SECTION_SEPARATOR)
+        i_header = confirm.index("Phase 1 commands (wipe, partition, swap, "
+                                 "unencrypted filesystems):")
+        i_first = confirm.index(f"1. {shlex.join(phase1[0])}")
+        seps = [i for i, ln in enumerate(confirm) if ln == SECTION_SEPARATOR]
+        self.assertEqual(seps, sorted(seps))
+        self.assertLess(i_disk, seps[0])
+        self.assertLess(seps[0], i_header)
+        self.assertLess(i_header, i_first)
+        self.assertLess(i_first, seps[1])
+        # The Yes/No box sits below all sections.
+        i_box = next(i for i, ln in enumerate(confirm) if ln.startswith("╔"))
+        self.assertLess(seps[1], i_box)
+        # Left-aligned sections: every rendered content line sits at the
+        # common left margin (the word-safe wrapping drops indentation).
+        content = [ln for ln in confirm
+                   if ln and not ln.startswith(("╔", "║", "╚"))
+                   and ln != PLAIN_FOOTER_HINT and ln != "Confirmation"]
+        self.assertTrue(content)
+        for ln in content:
+            self.assertEqual(ln, ln.lstrip())
+        # No LUKS mention with encryption off (task 8 header fix).
+        self.assertNotIn("luks", "\n".join(confirm).lower())
+        self.assertNotIn("unlock", "\n".join(confirm).lower())
+
+
+@unittest.skipIf(_curses is None, "curses is not available")
+class TestFinalizeConfirmationCursesRendering(unittest.TestCase):
+    def test_sections_separated_and_menu_box_below(self):
+        # Round 4 task 8 (curses backend): drive through to the
+        # confirmation and decline; its two sections are drawn
+        # left-aligned at the common margin, separated by --------
+        # lines, with the double-line Yes/No box below all sections.
+        from gentoo_install import ui as ui_mod
+        keys = ([ord("\n")]  # drive screen: select sda
+                + [_curses.KEY_DOWN] * 6 + [ord("\n")]  # editor: Finalize
+                + [ord("\n")]  # confirmation: No (pre-selected)
+                + [27, 27])  # editor Back -> drive, drive Back -> StepBack
+        stdscr = FakeKeysStdscr(40, 100, keys)
+        curses_ui = object.__new__(ui_mod.CursesUI)  # bypass __init__
+        curses_ui._stdscr = stdscr
+        step = DisksStep(disk_fetcher=lambda ctx: [make_disk()],
+                         meminfo_reader=lambda: MEMINFO_16G,
+                         swaps_reader=lambda: "")
+        state = State()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(StepBack):
+                step.run(make_ctx(tmp, curses_ui, state=state))
+        texts = [c[2] for c in stdscr.calls]
+        # Only the confirmation screen carries sections: exactly two
+        # separator lines were drawn, both at the common left margin.
+        seps = [i for i, t in enumerate(texts)
+                if t == ui_mod.SECTION_SEPARATOR]
+        self.assertEqual(len(seps), 2)
+        # Section order: prompt + layout summary, separator, phase 1
+        # commands, separator, then the menu box below.
+        i_prompt = texts.index("Finalize this layout?")
+        i_disk = texts.index("Disk: /dev/sda (512G)")
+        i_header = texts.index("Phase 1 commands (wipe, partition, swap, "
+                               "unencrypted filesystems):")
+        i_first = texts.index(f"1. wipefs -a /dev/sda")
+        self.assertLess(i_prompt, i_disk)
+        self.assertLess(i_disk, seps[0])
+        self.assertLess(seps[0], i_header)
+        self.assertLess(i_header, i_first)
+        self.assertLess(i_first, seps[1])
+        i_box = next(i for i in range(seps[1] + 1, len(texts))
+                     if texts[i].startswith("╔"))
+        self.assertLess(seps[1], i_box)
+        # All section content shares the one left margin.
+        xs = {c[1] for c in stdscr.calls
+              if c[2] in ("Finalize this layout?",
+                          "Disk: /dev/sda (512G)",
+                          ui_mod.SECTION_SEPARATOR,
+                          "Phase 1 commands (wipe, partition, swap, "
+                          "unencrypted filesystems):")}
+        self.assertEqual(xs, {ui_mod.CONTENT_LEFT_MARGIN})
+        # "Commands:" counts the phase 1 list (wrapped: unindented).
+        plan = build_plan(make_disk(),
+                          default_layout(make_disk(),
+                                         parse_meminfo_kib(MEMINFO_16G)))
+        phase1, phase2 = split_plan(plan)
+        self.assertIn(f"Commands: {len(phase1)}", texts)
+        self.assertNotIn(f"Commands: {len(phase1) + len(phase2)}", texts)
 
 
 class TestParsePartedPartitionCount(unittest.TestCase):
@@ -928,9 +1101,10 @@ class TestExecution(unittest.TestCase):
         self.assertIn("[dry-run]", result.summary)
         self.assertIn("Nothing was executed", result.summary)
         # No numbered plan printed; the confirmation detail has the
-        # layout summary instead (menus_seen[2] is the confirmation).
+        # layout summary instead (menus_seen[2] is the confirmation,
+        # rendered as sections -- Round 4 task 8).
         self.assertNotIn("1. wipefs", printed)
-        confirm_info = "\n".join(ui.menus_seen[2][2])
+        confirm_info = sections_text(ui.menus_seen[2])
         self.assertIn("Disk: /dev/sda", confirm_info)
         self.assertIn("Commands:", confirm_info)
         self.assertNotIn("disks", state.data)
@@ -1010,10 +1184,14 @@ class TestExecution(unittest.TestCase):
         self.assertTrue(all(c[0] in ("mkdir", "mount") for c in phase2))
         self.assertFalse(any(c[0] in ("mkdir", "mount") for c in phase1))
         self.assertEqual(phase1 + phase2, plan)
-        lines = "\n".join(layout_summary_lines(disk, layout, plan))
+        # Round 4 task 8: the "Commands:" line counts the PHASE 1 list
+        # only -- what the confirmation's command section shows.
+        lines = "\n".join(layout_summary_lines(disk, layout, phase1))
         for expected in ("Disk: /dev/sda", "/efi:", "/boot:", "swap:",
-                         "/home:", "/:", "Encrypt?: no", f"Commands: {len(plan)}"):
+                         "/home:", "/:", "Encrypt?: no",
+                         f"Commands: {len(phase1)}"):
             self.assertIn(expected, lines)
+        self.assertNotIn(f"Commands: {len(plan)}", lines)
 
     def test_command_list_lines_numbers_commands(self):
         lines = command_list_lines("Phase 1 commands:",
@@ -1038,7 +1216,7 @@ class TestExecution(unittest.TestCase):
         ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(ui, state=State())
         self.assertEqual(result.returncode, 0)
-        confirm_info = "\n".join(ui.menus_seen[2][2])
+        confirm_info = sections_text(ui.menus_seen[2])
         # Layout summary is still there, above the command list...
         self.assertIn("Disk: /dev/sda", confirm_info)
         phase1, phase2 = split_plan(self._expected_plain_plan())
@@ -1061,13 +1239,92 @@ class TestExecution(unittest.TestCase):
         result, _fake, _printed = self._run(
             ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
         self.assertEqual(result.returncode, 0)
-        confirm_info = "\n".join(ui.menus_seen[3][2])
+        confirm_info = sections_text(ui.menus_seen[3])
         phase1, phase2 = split_plan(self._encrypted_plan())
         for cmd in phase1:
             self.assertIn(shlex.join(cmd), confirm_info)
         self.assertIn("cryptsetup luksFormat /dev/sda4", confirm_info)
         for cmd in phase2:
             self.assertNotIn(shlex.join(cmd), confirm_info)
+
+    def test_finalize_confirmation_renders_two_sections(self):
+        # Round 4 task 8: the confirmation is rendered via info_sections
+        # (no flat info lines): section 1 = prompt + layout summary,
+        # section 2 = phase 1 command list + the confirmation warning.
+        # The backends draw the sections left-aligned, separated by
+        # -------- lines, with the Yes/No menu box below (see the real
+        # backend rendering tests).
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        result, _fake, _printed = self._run(ui, state=State())
+        self.assertEqual(result.returncode, 0)
+        entry = ui.menus_seen[2]
+        self.assertEqual(entry[2], [])  # no flat info lines any more
+        sections = entry[4]
+        self.assertEqual(len(sections), 2)
+        # Section 1: the prompt leads the layout summary, and the
+        # summary's "Commands:" line counts the phase 1 list shown in
+        # section 2 -- not the whole plan (phase 1 + phase 2).
+        phase1, phase2 = split_plan(self._expected_plain_plan())
+        self.assertEqual(sections[0][0], "Finalize this layout?")
+        self.assertEqual(sections[0][1], "Disk: /dev/sda (512G)")
+        self.assertIn(f"  Commands: {len(phase1)}", sections[0])
+        self.assertNotIn(f"  Commands: {len(phase1) + len(phase2)}",
+                         sections[0])
+        # Section 2: the phase 1 header, then the numbered phase 1
+        # commands in order, then the confirmation warning last.
+        self.assertEqual(
+            sections[1][0],
+            "Phase 1 commands (wipe, partition, swap, "
+            "unencrypted filesystems):")
+        positions = []
+        for index, cmd in enumerate(phase1):
+            line = f"  {index + 1}. " + shlex.join(cmd)
+            self.assertIn(line, sections[1])
+            positions.append(sections[1].index(line))
+        self.assertEqual(positions, sorted(positions))
+        self.assertTrue(sections[1][-1].startswith("Confirming WIPES"))
+        # Phase 2 commands are not on the confirmation anywhere.
+        for cmd in phase2:
+            self.assertNotIn(shlex.join(cmd), sections_text(entry))
+
+    def test_finalize_confirmation_plain_header_has_no_luks_mention(self):
+        # Round 4 task 8: with encryption off the phase 1 header must
+        # not mention LUKS at all -- and neither does anything else on
+        # the confirmation screen.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        result, _fake, _printed = self._run(ui, state=State())
+        self.assertEqual(result.returncode, 0)
+        info = sections_text(ui.menus_seen[2])
+        self.assertIn("Phase 1 commands (wipe, partition, swap, "
+                      "unencrypted filesystems):", info)
+        self.assertNotIn("LUKS", info)
+        self.assertNotIn("luks", info)
+        self.assertNotIn("unlock", info.lower())
+
+    def test_finalize_confirmation_encrypted_header_mentions_luks(self):
+        # Round 4 task 8: with encryption on the header lists LUKS
+        # format, and "Commands:" counts the (different) phase 1 list.
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
+        result, _fake, _printed = self._run(
+            ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
+        self.assertEqual(result.returncode, 0)
+        entry = ui.menus_seen[3]
+        self.assertEqual(entry[2], [])  # no flat info lines any more
+        sections = entry[4]
+        self.assertEqual(len(sections), 2)
+        self.assertEqual(
+            sections[1][0],
+            "Phase 1 commands (wipe, partition, swap, LUKS format, "
+            "unencrypted filesystems):")
+        phase1, phase2 = split_plan(self._encrypted_plan())
+        self.assertIn(f"  Commands: {len(phase1)}", sections[0])
+        self.assertNotIn(f"  Commands: {len(phase1) + len(phase2)}",
+                         sections[0])
+        # The encrypted confirmation carries the luksFormat commands but
+        # still no phase 2 (luksOpen / mapper mkfs / mounts).
+        self.assertIn("cryptsetup luksFormat /dev/sda4", sections_text(entry))
+        for cmd in phase2:
+            self.assertNotIn(shlex.join(cmd), sections_text(entry))
 
     def test_intermediate_menu_lists_phase2_commands(self):
         # The intermediate menu keeps the "Phase 1 complete..." info
@@ -1210,7 +1467,7 @@ class TestExecution(unittest.TestCase):
             text = result.log_path.read_text(encoding="utf-8")
             self.assertIn("[dry-run]", text)
         # The confirmation still shows layout summary + phase 1 commands.
-        confirm_info = "\n".join(ui.menus_seen[2][2])
+        confirm_info = sections_text(ui.menus_seen[2])
         self.assertIn("wipefs -a /dev/sda", confirm_info)
 
     def test_split_plan_unencrypted_at_first_mkdir(self):
