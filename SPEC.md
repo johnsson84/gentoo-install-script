@@ -14,10 +14,9 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4, task 3 — **pushed** (2027-01-01),
-  **awaiting the lead's live check**. Not done until the lead confirms.
-  (New task within Round 4, fresh max-3 loop; design agreed
-  2027-01-01.)
+- **Current round:** Round 4, task 4 (commands on screens + one log
+  per step) — **finalised**, coder starting. Fresh max-3 loop; the
+  lead agreed the design 2027-01-01.
   (Workflow clarified 2026-12-31: a lead report is discussion, not a
   go-ahead; a fix starts a new task within the same round, fresh
   max-3 loop, only on explicit go-ahead.)
@@ -654,9 +653,42 @@ implemented until the lead agrees.
 - Manager final check: **passed** (2027-01-01) — 227 tests OK;
   nothing destructive executed during development.
 
+### Round 4 — task 4: commands on screens + one log per step
+
+- Status: **finalised** (2027-01-01) — coder starting. Lead's live
+  check of task 3 confirmed it works; this is a new task within
+  Round 4 with a fresh max-3 loop.
+- Lead decisions (2027-01-01):
+  - **Finalize confirmation** shows the plan/layout summary *and* the
+    **phase 1 commands** underneath (wipe → partition → swap →
+    `luksFormat` → unencrypted `mkfs`), then Yes/No.
+  - **Intermediate menu** keeps the "Phase 1 complete…" info *and*
+    lists the **phase 2 commands** (`luksOpen` → encrypted `mkfs` →
+    `mkdir` → mounts) so "Mount now" commits to exactly what is shown.
+  - **One log per handbook step** (network = one log, disks = one
+    log, …): every command, output, exit code, verification and
+    phase boundary appends to that step's log file. Per-command log
+    files are removed. On every result/finish screen **View log**
+    shows the current step log so the user never has to escape to
+    shell to find it.
+- Tasks:
+  1. Finalize confirmation detail gains the phase 1 command list
+     (from the split plan), under the layout summary.
+  2. Intermediate menu info gains the phase 2 command list.
+  3. Runner/wizard: a step log opened once per step run
+     (`<step>-<timestamp>.log` under the logs dir); `run_command`,
+     `capture_command` and `log_message` append to it
+     (`>>> command`, timestamp, output, exit code) instead of
+     creating per-command files; `RunResult.log_path` points at the
+     step log; View log pages it. Network step included. Dry-run
+     appends its notices and executes nothing.
+  4. Tests (mocked/fixtures): command lists on both screens, step
+     log receives everything in order, no per-command files created,
+     View log uses the step log, network step logs, dry-run clean.
+- Safety: simulated only. The lead live-checks after the push.
+
 ---
 
-- Safety: still simulated only. The lead re-tests 4b in the VM.
 - Implementation notes: Finalize is confirmation-only with a layout
   summary in the detail; non-empty disks get a Continue/Back warning
   screen and the plan wipes each partition device; `run_command`
