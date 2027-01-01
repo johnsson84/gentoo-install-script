@@ -26,12 +26,12 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** tasks 5–8 **pushed** (5–7 live-checked good; 8
-  live-checked, tweaks became task 9). Task 9 **pushed**, awaiting
-  the lead's live check. After confirmation: "The stage file"
-  (Round 5). Open suggestions recorded below (LUKS text in the Back-
-  to-partitioning result summary; dynamic-vs-zero left margin; two
-  pre-existing minors). **Reminders:** if encryption was used,
+- **Next step:** tasks 5–9 **pushed** (5–8 live-checked; task 9
+  live-checked, finding became task 10: menu row sides always
+  white, coder starting). After task 10's live check: "The stage
+  file" (Round 5). Open suggestions recorded below (LUKS text in
+  the Back-to-partitioning result summary; dynamic-vs-zero left
+  margin; two pre-existing minors). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -950,6 +950,30 @@ implemented until the lead agrees.
   `__all__` (harmless).
 - Manager final check: **passed** (2027-01-01) — 293 tests OK;
   docs untouched by workers; artifacts cleaned; nothing destructive.
+- Live check (lead, 2027-01-01): task 9 good, but the main menu's
+  locked rows still dim the row sides — handled by task 10.
+
+### Round 4 — task 10: menu row sides always white
+
+- Status: **finalised** (2027-01-01) — lead live-check finding.
+  Fresh max-3 loop.
+- Lead decision (2027-01-01): on menu rows the **sides** (padding
+  and the `║` side-border characters of the row) must always be
+  white/normal. Locked items: only the **item text** dimmed, still
+  non-selectable. Unlocked items: white text, selectable (the
+  navigated row keeps the reverse text highlight as selection
+  feedback).
+- Cause: the curses `_draw` blocked-row branch draws the whole row
+  string (borders + padding included) with `A_DIM`.
+- Tasks:
+  1. ui.py curses `_draw`: draw every menu row's structure (borders
+     + padding) in the normal attribute; apply `A_DIM` only to the
+     item text cells on locked rows (same overlay technique as the
+     selected row's reverse highlight).
+  2. Tests: locked rows — border/padding cells attr 0, text cells
+     A_DIM; all rows — border cells attr 0; existing tests adapted,
+     none weakened.
+- Safety: display only; simulated; lead live-checks after push.
 
 ---
 
