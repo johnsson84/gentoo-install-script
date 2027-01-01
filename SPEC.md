@@ -59,8 +59,12 @@ A new manager session should be able to pick up from this file alone.
   **LIVE-CONFIRMED by the lead (2027-01-01): all four check items
   work** (default xfs → no notice; each one-side-btrfs layout →
   notice; Back pre-selected; both-btrfs → subvolumes, no notice).
-- **Next step:** WAIT for the lead's reply about the next chapter —
-  he is reading the
+- **Next step:** Round 5 ("The stage file") — the lead posted his
+  chapter write-up (2027-01-01); manager checked it against the
+  handbook and the real mirror structure and sent a workflow proposal
+  with 7 open questions; **awaiting the lead's answers before drafting
+  the round.** See the Round 5 draft record below.
+- ~~WAIT for the lead's reply about the next chapter — he is reading the
   handbook and will write what he thinks should happen; the manager
   checks it and gives his take, then waits for a go-ahead before
   opening Round 5 ("The stage file"). Do NOT start Round 5 work
@@ -1202,6 +1206,43 @@ implemented until the lead agrees.
   (lead's literal condition: notice when both are not chosen for
   btrfs). Separate /tmp partition: **not offered** (lead confirmed).
   Implemented as task 11 below.
+
+### Round 5 — The stage file (PROPOSED — in discussion, 2027-01-01)
+
+- Status: **discussion** — lead posted his write-up; manager proposal
+  + questions sent; round only opens on the lead's go-ahead.
+- Lead decisions so far (2027-01-01, his write-up):
+  - OpenRC default; systemd install = manual or don't use the script
+    (systemd stage files out of scope — record as deferred).
+  - Multilib (plain amd64 stage = the multilib one; nomultilib is a
+    separate variant, out of scope).
+  - Time sync automated (chronyd -q or other method), replacing the
+    manual `date` verification.
+  - Stage-file verification (gpg/DIGESTS/sha256) SKIPPED (lead;
+    manual option remains) — deliberate handbook deviation, record.
+  - make.conf starter values: COMMON_FLAGS="-march=native -O2 -pipe",
+    RUSTFLAGS="${RUSTFLAGS} -C target-cpu=native", MAKEOPTS per the
+    lead's RAM/thread rule (exact -l rule still being clarified).
+  - Navigation: start window, one or more setup windows, result window
+    with View log; standard defaults (back/shell-escape) apply.
+- Manager research (verified 2027-01-01):
+  - Handbook chapter structure matches the lead's four actions;
+    make.conf ("Configuring compile options") IS part of this chapter.
+  - Mirror autobuilds layout identical on all official mirrors;
+    `latest-stage3-amd64-openrc.txt` / `-desktop-openrc.txt` pointer
+    files give the current filename + size in one parseable line
+    (e.g. `20261231T001550Z/stage3-amd64-openrc-20261231T001550Z.tar.xz
+    277937180`). Sizes: openrc ≈ 265 MiB, desktop-openrc ≈ 869 MiB.
+  - Open questions sent to the lead: (1) MAKEOPTS -l rule exactness;
+    (2) mirror choice UX; (3) time-sync mechanism (chronyd vs built-in
+    Python SNTP) + live-image tool check (`command -v chronyd wget
+    curl links`); (4) default variant desktop vs plain; (5) extraction
+    automatic vs separate action; (6) make.conf append vs fresh +
+    window B contents; (7) record skip-verification / systemd deferred
+    / multilib=default.
+- Planned defensive detail: step verifies /mnt/gentoo is mounted before
+  downloading (covers the manual-disk path); state records the stage
+  choices for resume; one log per step; dry-run executes nothing.
 
 ### Round 4 — task 13: adaptive Back-to-partitioning summary +
 ### plain-backend EOF abort
