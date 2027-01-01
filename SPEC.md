@@ -1025,11 +1025,33 @@ implemented until the lead agrees.
 
 ## Deferred features — do NOT implement unless the lead asks
 
+- **MBR / legacy-BIOS partitioning** (lead, 2027-01-01, disks audit):
+  out of scope — GPT only. Handbook chapter 4 not implemented.
+- **BIOS boot partition** (lead, 2027-01-01, disks audit): out of
+  scope (only needed for GPT disk + legacy BIOS firmware).
+- **Extra filesystem choices (f2fs, ntfs)** (lead, 2027-01-01,
+  disks audit): none — vfat/ext4/xfs/btrfs only.
 - **Wi-Fi option for "Configure the network"** (lead, 2026-12-31):
   Round 3 assumes an ethernet cable. A Wi-Fi option (e.g. via `nmtui`)
   comes later.
 - **Swap file when swap partition is disabled** (lead, 2026-12-31):
   may be offered later in "Finalizing". On hold until then.
+
+### Round 4 — closing audit of "Preparing the disks" (2027-01-01)
+
+- Manager audited the handbook chapter against `disks.py`: everything
+  the chapter requires for the agreed scope is implemented (GPT
+  partitioning, ESP FAT32, ext4 -T small boot, xfs/btrfs root, swap
+  mkswap/swapon, LUKS per lead decisions, mount order, wipefs,
+  pre-flight, manual path). Deviations from the handbook are lead
+  decisions (swap rule, ESP 2 GiB, /boot partition, plain mkfs.xfs,
+  parted instead of fdisk).
+- Lead decisions (2027-01-01): GPT only (no MBR/legacy, no BIOS boot
+  partition); no extra filesystems; fstab/crypttab/initramfs belong
+  to later rounds.
+- **Pending lead decision:** btrfs subvolumes (manager recommends
+  simple `@` + `@home` — see Open suggestions) and a separate /tmp
+  partition (manager recommends: not needed).
 
 ## Lessons learned
 
