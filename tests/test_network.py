@@ -76,9 +76,11 @@ class TestCaptureCommand(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 unittest.mock.patch.object(
                     runner.subprocess, "run",
-                    return_value=FakeCompleted("out\n", "err\n", 3)) as run:
+                    return_value=FakeCompleted("out\n", "err\n", 3)) as run, \
+                contextlib.redirect_stdout(io.StringIO()) as buf:
             result = runner.capture_command(["ip", "-brief", "addr"],
                                             log_dir=tmp)
+            self.assertTrue(buf.getvalue().startswith(">>> ip -brief addr\n"))
             self.assertEqual(result.stdout, "out\n")
             self.assertEqual(result.stderr, "err\n")
             self.assertEqual(result.returncode, 3)
@@ -103,6 +105,7 @@ class TestCaptureCommand(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, "", ""))
             self.assertTrue(result.dry_run)
+            self.assertNotIn(">>>", buf.getvalue())
             self.assertIn("[dry-run] would run: ip route", buf.getvalue())
 
     def test_missing_executable_returns_127(self):

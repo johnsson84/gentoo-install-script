@@ -3,9 +3,11 @@
 Long commands run on the real terminal (the TUI is suspended by the caller
 via the ``suspend`` context manager), their combined stdout/stderr is teed
 to a timestamped log file, and the exit code is captured in a
-:class:`RunResult`. With ``dry_run=True`` nothing is executed; the command
-is printed instead and still recorded in the log, so the result screen can
-show a log path in both modes.
+:class:`RunResult`. Real commands are preceded on the terminal by a
+``>>> <command>`` header (after any ``announce`` text). With
+``dry_run=True`` nothing is executed; the command is printed instead and
+still recorded in the log, so the result screen can show a log path in
+both modes. :func:`view_log` pages a log file with the TUI suspended.
 """
 
 from __future__ import annotations
@@ -82,6 +84,22 @@ def _suspend_context(suspend: SuspendFactory | None) -> AbstractContextManager[N
     return suspend() if suspend is not None else contextlib.nullcontext()
 
 
+def _print_command_header(log: TextIO, *, command: list[str]) -> None:
+    """Print the ``>>> <command>`` header to the real terminal and log.
+
+    Called while suspended, before executing a real (non-dry-run)
+    command, so executed commands stay visible afterwards in the log
+    and recognisable on the terminal. Dry-run commands print their own
+    ``[dry-run]`` notice instead and never get a header. An
+    ``announce`` text (cryptsetup prompts) is printed before this.
+    """
+    line = f">>> {_display(command)}\n"
+    sys.stdout.write(line)
+    sys.stdout.flush()
+    log.write(line)
+    log.flush()
+
+
 def run_command(
     argv: list[str] | tuple[str, ...],
     *,
@@ -120,6 +138,7 @@ def run_command(
                 log.write(line)
                 log.flush()
                 return RunResult(command=command, returncode=0, log_path=log_path, dry_run=True)
+            _print_command_header(log, command=command)
             try:
                 proc = subprocess.Popen(
                     command,
@@ -193,6 +212,7 @@ def capture_command(
                 log.flush()
                 return CaptureResult(command=command, returncode=0, stdout="",
                                      stderr="", log_path=log_path, dry_run=True)
+            _print_command_header(log, command=command)
             try:
                 proc = subprocess.run(command, capture_output=True, text=True)
             except OSError as exc:
@@ -290,6 +310,52 @@ def run_shell(
             return 130
 
 
+def view_log(
+    log_path: str | Path | None,
+    *,
+    suspend: SuspendFactory | None = None,
+    dry_run: bool = False,
+    pager: str | list[str] | tuple[str, ...] | None = None,
+) -> int:
+    """Page ``log_path`` on the real terminal with the TUI suspended.
+
+    Used by the result screen's ``View log`` item: the TUI is
+    suspended, the log is shown with a pager (``less`` by default),
+    and control returns to the caller when the pager exits. In
+    dry-run mode no pager is spawned (``--dry-run`` never executes a
+    command); a notice is printed instead and 0 is returned. A missing
+    log file or a missing pager reports 1 / 127 instead of raising.
+    """
+    if log_path is None:
+        sys.stdout.write("No log file to view.\n")
+        sys.stdout.flush()
+        return 1
+    path = Path(log_path)
+    with _suspend_context(suspend):
+        if dry_run:
+            sys.stdout.write(f"[dry-run] view log skipped: {path}\n")
+            sys.stdout.flush()
+            return 0
+        if not path.is_file():
+            sys.stdout.write(f"Log file not found: {path}\n")
+            sys.stdout.flush()
+            return 1
+        if pager is None:
+            argv = ["less", str(path)]
+        elif isinstance(pager, str):
+            argv = [pager, str(path)]
+        else:
+            argv = [*pager, str(path)]
+        try:
+            return subprocess.run(argv).returncode
+        except OSError as exc:
+            sys.stdout.write(f"Failed to start pager {argv[0]!r}: {exc}\n")
+            sys.stdout.flush()
+            return 127
+        except KeyboardInterrupt:
+            return 130
+
+
 __all__ = [
     "CaptureResult",
     "RunResult",
@@ -299,4 +365,5 @@ __all__ = [
     "log_path_for",
     "run_command",
     "run_shell",
+    "view_log",
 ]

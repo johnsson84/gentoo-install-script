@@ -98,8 +98,9 @@ class TestRunCommand(unittest.TestCase):
             self.assertEqual(result.returncode, 3)
             self.assertFalse(result.dry_run)
             self.assertEqual(FakePopen.instances[0].command, ["some-tool", "--flag"])
-            self.assertEqual(buf.getvalue(), "line one\nline two\n")
+            self.assertEqual(buf.getvalue(), ">>> some-tool --flag\nline one\nline two\n")
             log_text = result.log_path.read_text(encoding="utf-8")
+            self.assertIn(">>> some-tool --flag", log_text)
             self.assertIn("line one", log_text)
             self.assertIn("line two", log_text)
 
@@ -119,6 +120,7 @@ class TestRunCommand(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertEqual(
                 buf.getvalue(),
+                ">>> cryptsetup luksFormat /dev/sda4\n"
                 "Type 'YES' in capital letters to confirm: done\n")
             stream = PromptPopen.instances[-1].stdout
             # Every read requested exactly one character.
@@ -137,8 +139,9 @@ class TestRunCommand(unittest.TestCase):
                     announce="cryptsetup will ask you to type YES, then set a passphrase")
             out = buf.getvalue()
             self.assertIn("cryptsetup will ask you to type YES", out)
-            # Announcement appears before the command's own output.
-            self.assertLess(out.index("cryptsetup will ask"), out.index("line one"))
+            # Announcement, then the >>> header, then command output.
+            self.assertLess(out.index("cryptsetup will ask"), out.index(">>> cryptsetup"))
+            self.assertLess(out.index(">>> cryptsetup"), out.index("line one"))
             self.assertIn("cryptsetup will ask you to type YES",
                           result.log_path.read_text(encoding="utf-8"))
 
@@ -164,7 +167,34 @@ class TestRunCommand(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 runner.run_command(["some-tool"], log_dir=tmp)
-            self.assertEqual(buf.getvalue(), "line one\nline two\n")
+            self.assertEqual(buf.getvalue(), ">>> some-tool\nline one\nline two\n")
+
+    def test_header_not_printed_in_dry_run(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen") as popen:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                runner.run_command(["some-tool"], log_dir=tmp, dry_run=True)
+            popen.assert_not_called()
+            self.assertNotIn(">>>", buf.getvalue())
+            self.assertIn("[dry-run] would run: some-tool", buf.getvalue())
+
+    def test_header_printed_while_suspended_before_execution(self):
+        events = []
+
+        @contextlib.contextmanager
+        def suspend():
+            events.append("enter")
+            yield
+            events.append("exit")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                runner.run_command(["x"], log_dir=tmp, suspend=suspend)
+        self.assertEqual(events, ["enter", "exit"])
+        self.assertTrue(buf.getvalue().startswith(">>> x\n"))
 
     def test_success_exit_code(self):
         class OkPopen(FakePopen):
@@ -309,6 +339,57 @@ class TestRunShell(unittest.TestCase):
             self.assertEqual(rc, 0)
             run.assert_not_called()
             self.assertIn("[dry-run]", buf.getvalue())
+
+
+class TestViewLog(unittest.TestCase):
+    def test_pages_log_with_less_while_suspended(self):
+        events = []
+
+        @contextlib.contextmanager
+        def suspend():
+            events.append("enter")
+            yield
+            events.append("exit")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.log"
+            path.write_text("hello log\n")
+            with unittest.mock.patch.object(
+                    runner.subprocess, "run",
+                    return_value=unittest.mock.Mock(returncode=0)) as run:
+                rc = runner.view_log(path, suspend=suspend)
+            self.assertEqual(rc, 0)
+            run.assert_called_once_with(["less", str(path)])
+            self.assertEqual(events, ["enter", "exit"])
+
+    def test_dry_run_never_spawns_pager(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.log"
+            path.write_text("hello\n")
+            with unittest.mock.patch.object(runner.subprocess, "run") as run:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = runner.view_log(path, dry_run=True)
+            self.assertEqual(rc, 0)
+            run.assert_not_called()
+            self.assertIn("[dry-run]", buf.getvalue())
+
+    def test_missing_log_returns_1_without_spawning(self):
+        with unittest.mock.patch.object(runner.subprocess, "run") as run:
+            self.assertEqual(runner.view_log(Path("/no/such/x.log")), 1)
+            run.assert_not_called()
+
+    def test_none_log_returns_1(self):
+        self.assertEqual(runner.view_log(None), 1)
+
+    def test_missing_pager_returns_127(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.log"
+            path.write_text("hello\n")
+            with unittest.mock.patch.object(
+                    runner.subprocess, "run",
+                    side_effect=FileNotFoundError(2, "missing", "less")):
+                self.assertEqual(runner.view_log(path), 127)
 
 
 if __name__ == "__main__":

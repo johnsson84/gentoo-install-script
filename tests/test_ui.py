@@ -293,7 +293,8 @@ class TestPlainTextUI(unittest.TestCase):
         success = RunResult(command=["echo", "hi"], returncode=0,
                             log_path=Path("/tmp/ok.log"))
         self.assertEqual(FakePlainUI(["1"]).show_result(success), "continue")
-        self.assertEqual(FakePlainUI(["2"]).show_result(success), "back")
+        # With a log path, View log is index 2, so Back is "3".
+        self.assertEqual(FakePlainUI(["3"]).show_result(success), "back")
 
         failure = RunResult(command=["false"], returncode=7, log_path=Path("/tmp/bad.log"))
         self.assertEqual(FakePlainUI(["1"]).show_result(failure), "retry")
@@ -301,6 +302,36 @@ class TestPlainTextUI(unittest.TestCase):
         u.show_result(failure)
         self.assertIn("Exit code: 7", u.output.getvalue())
         self.assertIn("/tmp/bad.log", u.output.getvalue())
+
+    def test_show_result_view_log_returns_to_result_menu(self):
+        # View log ("2") pages the log, then the menu is re-shown;
+        # Continue ("1") then returns to the wizard.
+        from gentoo_install import runner
+        success = RunResult(command=["echo", "hi"], returncode=0,
+                            log_path=Path("/tmp/ok.log"))
+        with unittest.mock.patch.object(runner, "view_log", return_value=0) as view:
+            self.assertEqual(FakePlainUI(["2", "1"]).show_result(success),
+                             "continue")
+        view.assert_called_once()
+        self.assertEqual(view.call_args.args[0], Path("/tmp/ok.log"))
+
+    def test_show_result_view_log_on_failure_returns_to_result_menu(self):
+        from gentoo_install import runner
+        failure = RunResult(command=["false"], returncode=7,
+                            log_path=Path("/tmp/bad.log"))
+        with unittest.mock.patch.object(runner, "view_log", return_value=0) as view:
+            # View log ("2"), then Retry ("1").
+            self.assertEqual(FakePlainUI(["2", "1"]).show_result(failure),
+                             "retry")
+        view.assert_called_once()
+
+    def test_show_result_without_log_path_has_no_view_log(self):
+        result = RunResult(command=["x"], returncode=0, log_path=None)
+        # Back stays "2" without a log path.
+        self.assertEqual(FakePlainUI(["2"]).show_result(result), "back")
+        u = FakePlainUI(["1"])
+        u.show_result(result)
+        self.assertNotIn("View log", u.output.getvalue())
 
     def test_show_result_displays_summary_when_present(self):
         result = RunResult(command=["ping", "1.1.1.1"], returncode=1,
@@ -342,10 +373,26 @@ class TestResultHelpers(unittest.TestCase):
 
     def test_items_map(self):
         items, actions = ui.result_items(RunResult(["x"], 0, None))
+        self.assertEqual(items, ["Continue", "Back", "Shell escape", "Quit"])
         self.assertEqual(actions[0], "continue")
         items, actions = ui.result_items(RunResult(["x"], 1, None))
+        self.assertEqual(items, ["Retry", "Back", "Shell escape", "Quit"])
         self.assertEqual(actions[0], "retry")
         self.assertEqual(items[0], "Retry")
+
+    def test_items_include_view_log_only_with_log_path(self):
+        for rc, primary in ((0, "Continue"), (1, "Retry")):
+            with self.subTest(returncode=rc):
+                items, actions = ui.result_items(
+                    RunResult(["x"], rc, Path("/tmp/x.log")))
+                self.assertEqual(items, [primary, "View log", "Back",
+                                         "Shell escape", "Quit"])
+                self.assertEqual(actions, {0: "retry" if rc else "continue",
+                                           1: "view_log", 2: "back",
+                                           3: "shell", 4: "quit"})
+                items, actions = ui.result_items(RunResult(["x"], rc, None))
+                self.assertNotIn("View log", items)
+                self.assertNotIn("view_log", actions.values())
 
 
 if __name__ == "__main__":

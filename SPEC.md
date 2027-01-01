@@ -14,10 +14,10 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4, task 3 (unlock in phase 2, command
-  visibility, busy-disk pre-flight) — **finalised**, coder starting.
-  (New task within Round 4, fresh max-3 loop; the lead agreed the
-  design 2027-01-01.)
+- **Current round:** Round 4, task 3 — **pushed** (2027-01-01),
+  **awaiting the lead's live check**. Not done until the lead confirms.
+  (New task within Round 4, fresh max-3 loop; design agreed
+  2027-01-01.)
   (Workflow clarified 2026-12-31: a lead report is discussion, not a
   go-ahead; a fix starts a new task within the same round, fresh
   max-3 loop, only on explicit go-ahead.)
@@ -593,7 +593,7 @@ implemented until the lead agrees.
 
 ### Round 4 — task 3: unlock in phase 2, visibility, busy-disk pre-flight
 
-- Status: **finalised** (2027-01-01) — coder starting.
+- Status: **pushed** (2027-01-01) — awaiting lead live check.
 - Lead report (live check, 2027-01-01): first run went through, but
   (a) encrypted partitions unlock in phase 1, (b) executed commands
   are hard to see afterwards, (c) re-running without rebooting fails
@@ -640,6 +640,19 @@ implemented until the lead agrees.
      returns to the result menu, pre-flight swapoff/unmount-anywhere
      order and failure stop, dry-run executes nothing.
 - Safety: simulated only. The lead VM-tests after the push.
+- Implementation notes: Phase 1 ends after unencrypted `mkfs`
+  (`luksFormat` only); phase 2 starts with `luksOpen` + mapper
+  verification, then mapper `mkfs`, then mounts. `>>> <command>`
+  headers print while suspended (announce first); result screen has
+  **View log** (pager via `runner.view_log`). Pre-flight reads
+  `/proc/swaps` directly (the `swaps` binary does not exist on
+  Gentoo), `swapoff`s this disk's swap, and unmounts this disk's
+  partitions anywhere. 227 tests.
+- Review verdict: **PASS** (re-review, 2027-01-01) after fix round 1
+  (`/proc/swaps` blocker). First reviewer FAIL on the `swaps`
+  binary, everything else verified.
+- Manager final check: **passed** (2027-01-01) — 227 tests OK;
+  nothing destructive executed during development.
 
 ---
 

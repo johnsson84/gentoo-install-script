@@ -23,6 +23,8 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 
+from . import runner
+
 try:
     import curses
 except ImportError:  # pragma: no cover - exercised via --plain / tests
@@ -132,13 +134,25 @@ def compute_box_geometry(
 # ---------------------------------------------------------------------------
 
 def result_items(result) -> tuple[list[str], dict[str, int]]:
-    """Menu items for a run result and the action each index maps to."""
+    """Menu items for a run result and the action each index maps to.
+
+    A ``View log`` item (right after the primary Continue/Retry
+    action) is included only when ``result.log_path`` is set, for
+    both success and failure; without a log path the four classic
+    items keep their original indices.
+    """
     if result.returncode == 0:
-        items = ["Continue", "Back", "Shell escape", "Quit"]
-        actions = {0: "continue", 1: "back", 2: "shell", 3: "quit"}
+        items = ["Continue"]
+        actions = {0: "continue"}
     else:
-        items = ["Retry", "Back", "Shell escape", "Quit"]
-        actions = {0: "retry", 1: "back", 2: "shell", 3: "quit"}
+        items = ["Retry"]
+        actions = {0: "retry"}
+    if getattr(result, "log_path", None) is not None:
+        items.append("View log")
+        actions[len(items) - 1] = "view_log"
+    items.extend(["Back", "Shell escape", "Quit"])
+    for offset, action in enumerate(("back", "shell", "quit")):
+        actions[len(items) - 3 + offset] = action
     return items, actions
 
 
@@ -185,21 +199,35 @@ class BaseUI:
         raise NotImplementedError
 
     def show_result(self, result) -> str:
-        """Show the post-run result screen; return an action string."""
+        """Show the post-run result screen; return an action string.
+
+        Selecting ``View log`` (present only when ``result.log_path``
+        is set) suspends the TUI and pages the log via
+        :func:`runner.view_log`, then re-shows the result menu -- it
+        does not return to the wizard. All other actions behave as
+        before.
+        """
         items, actions = result_items(result)
-        outcome = self.show_menu(
-            (),
-            "Result",
-            items,
-            info_lines=result_info_lines(result),
-            selected=0,
-            footer=PLAIN_FOOTER_HINT if isinstance(self, PlainTextUI) else FOOTER_HINT,
-        )
-        if outcome.kind == "select":
-            return actions[outcome.index]  # type: ignore[index]
-        if outcome.kind == "shell":
-            return "shell"
-        return "back" if outcome.kind == "back" else "quit"
+        while True:
+            outcome = self.show_menu(
+                (),
+                "Result",
+                items,
+                info_lines=result_info_lines(result),
+                selected=0,
+                footer=PLAIN_FOOTER_HINT if isinstance(self, PlainTextUI) else FOOTER_HINT,
+            )
+            if outcome.kind == "select" and outcome.index in actions:
+                action = actions[outcome.index]
+                if action == "view_log":
+                    runner.view_log(
+                        result.log_path, suspend=self.suspended,
+                        dry_run=getattr(result, "dry_run", False))
+                    continue
+                return action
+            if outcome.kind == "shell":
+                return "shell"
+            return "back" if outcome.kind == "back" else "quit"
 
     def suspended(self) -> AbstractContextManager[None]:
         raise NotImplementedError

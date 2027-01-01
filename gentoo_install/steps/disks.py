@@ -7,9 +7,13 @@ It
 * builds the handbook-ordered command plan as a pure function, and
 * on Finalize, after confirming a layout summary, **executes** the
   plan (Round 4b) via :func:`runner.run_command`, in two phases:
-  phase 1 (wipe/partitions, swap, encryption, filesystems), then an
-  intermediate Mount now / Back to partitioning menu, then phase 2
-  (mkdir/mounts).
+  phase 1 (wipe/partitions, swap, ``luksFormat`` only when
+  encrypting, and ``mkfs`` for unencrypted ``/efi``/``/boot`` only),
+  then an intermediate Mount now / Back to partitioning menu, then
+  phase 2 (``luksOpen`` + ``mkfs`` on ``/dev/mapper/*`` when
+  encrypting, then mkdir/mounts). Unlocking happens in phase 2 so
+  going back to partitioning leaves LUKS containers unformatted --
+  a re-run re-formats them.
 
 Execution stops at the first failing command or failed verification;
 ``state.data["disks"]`` gains ``partitioned: true`` after phase 1
@@ -25,8 +29,10 @@ records ``state.data["disks"]["manual"] = True`` and returns success so
 the wizard marks the step completed.
 
 Read-only data sources are injectable (``disk_fetcher`` /
-``meminfo_reader`` on :class:`DisksStep`) so tests run on fixtures only:
-no real ``lsblk`` and no real ``/proc/meminfo`` access in tests.
+``meminfo_reader`` / ``swaps_reader`` on :class:`DisksStep`) so tests run on fixtures only:
+no real ``lsblk``, ``/proc/meminfo`` or ``/proc/swaps`` access in tests.
+Pre-flight reads ``/proc/swaps`` directly (the ``swaps`` binary does
+not exist on Gentoo) and feeds it to :func:`parse_swaps`.
 
 Layout model: sizes are stored in MiB. ``/efi`` (FAT32, 2 GiB) and
 ``/boot`` (ext4, 2 GiB) are always present; swap defaults from RAM
@@ -58,6 +64,7 @@ LSBLK_CMD: tuple[str, ...] = (
     "lsblk", "-J", "-o", "NAME,SIZE,MODEL,SERIAL,TYPE,FSTYPE,MOUNTPOINT",
 )
 MEMINFO_PATH = Path("/proc/meminfo")
+SWAPS_PATH = Path("/proc/swaps")
 MIB = 1024 * 1024
 EFI_SIZE_MIB = 2048
 BOOT_SIZE_MIB = 2048
@@ -421,19 +428,30 @@ def build_plan(disk: Disk, layout: DiskLayout) -> list[list[str]]:
             return f"/dev/mapper/{mapper_names[label]}"
         return by_label[label][1]
 
-    # 3. Encryption first (LUKS format + open + mkfs on the mapper
-    # devices), then the unencrypted /efi and /boot filesystems.
+    # 3. Phase 1 filesystems: LUKS containers are formatted only
+    # (luksFormat, no luksOpen, no mkfs on mapper devices) and the
+    # unencrypted /efi and /boot filesystems are created. Unlocking
+    # and formatting the encrypted volumes happen in phase 2 (see
+    # split_plan), so Back to partitioning leaves them unformatted.
     if layout.encrypt:
         plan.append(["modprobe", "dm_crypt"])
         for label in ("/home", "/"):
             if label == "/home" and not layout.home.enabled:
                 continue
             plan.append(["cryptsetup", "luksFormat", by_label[label][1]])
-            plan.append(["cryptsetup", "luksOpen", by_label[label][1],
-                         {"/home": "home", "/": "root"}[label]])
-            plan.append(_mkfs_command(by_label[label][0], target(label)))
         plan.append(_mkfs_command("vfat", target("ESP")))
         plan.append(_mkfs_command("ext4", target("/boot")))
+        # Phase 2 (encrypted): open every LUKS container first, then
+        # format the mapper devices.
+        for label in ("/home", "/"):
+            if label == "/home" and not layout.home.enabled:
+                continue
+            plan.append(["cryptsetup", "luksOpen", by_label[label][1],
+                         {"/home": "home", "/": "root"}[label]])
+        for label in ("/home", "/"):
+            if label == "/home" and not layout.home.enabled:
+                continue
+            plan.append(_mkfs_command(by_label[label][0], target(label)))
     else:
         plan.append(_mkfs_command("vfat", target("ESP")))
         plan.append(_mkfs_command("ext4", target("/boot")))
@@ -514,6 +532,98 @@ def parse_mounted_under(text: str, base: str = MOUNT_POINT) -> list[str]:
     return [mountpoint for _index, mountpoint in found]
 
 
+def is_partition_of_disk(device: str, disk: Disk) -> bool:
+    """True when ``device`` is a partition device of ``disk``.
+
+    ``nvme``/``mmcblk``/``loop`` disks take a ``p`` separator
+    (``/dev/nvme0n1p1``); other disks concatenate (``/dev/sda1``).
+    The whole-disk device itself, ``/dev/mapper/*`` devices and
+    other disks' partitions do not count.
+    """
+    if _PARTITION_SUFFIX_RE.match(disk.name):
+        pattern = rf"^/dev/{re.escape(disk.name)}p\d+$"
+    else:
+        pattern = rf"^/dev/{re.escape(disk.name)}\d+$"
+    return re.match(pattern, device) is not None
+
+
+def parse_mounted_for_disk(text: str, disk: Disk) -> list[str]:
+    """Mountpoints of ``disk``'s partitions in ``mount`` output, deepest first.
+
+    Parses ``<device> on <mountpoint> type ...`` lines and keeps only
+    those whose device is a partition of ``disk`` (see
+    :func:`is_partition_of_disk`), anywhere on the system -- not just
+    under ``/mnt/gentoo``. Deepest mountpoints come first, and for
+    equal depths the last-mounted (latest in the output) first.
+    Duplicates are dropped, keeping the first occurrence.
+    """
+    found: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for index, line in enumerate(text.splitlines()):
+        parts = line.split()
+        if len(parts) < 3 or parts[1] != "on":
+            continue
+        if not is_partition_of_disk(parts[0], disk):
+            continue
+        mountpoint = parts[2]
+        if mountpoint in seen:
+            continue
+        seen.add(mountpoint)
+        found.append((index, mountpoint))
+    found.sort(key=lambda item: (-item[1].count("/"), -item[0]))
+    return [mountpoint for _index, mountpoint in found]
+
+
+def parse_preflight_unmounts(text: str, disk: Disk,
+                             base: str = MOUNT_POINT) -> list[str]:
+    """Mountpoints to unmount before phase 1, deepest first.
+
+    The union of (a) every mount under ``base`` (``/mnt/gentoo``)
+    regardless of device, and (b) every mount whose device is a
+    partition of ``disk`` anywhere on the system. Deepest first, and
+    for equal depths the last-mounted first; duplicates dropped.
+    """
+    found: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for index, line in enumerate(text.splitlines()):
+        parts = line.split()
+        if len(parts) < 3 or parts[1] != "on":
+            continue
+        mountpoint = parts[2]
+        if mountpoint != base and not mountpoint.startswith(base + "/") \
+                and not is_partition_of_disk(parts[0], disk):
+            continue
+        if mountpoint in seen:
+            continue
+        seen.add(mountpoint)
+        found.append((index, mountpoint))
+    found.sort(key=lambda item: (-item[1].count("/"), -item[0]))
+    return [mountpoint for _index, mountpoint in found]
+
+
+def parse_swaps(text: str) -> list[str]:
+    """Active swap devices from ``/proc/swaps`` text, in output order.
+
+    ``/proc/swaps`` has the same ``Filename Type Size Used Priority``
+    format as the (nonexistent on Gentoo) ``swaps`` command output.
+
+    Each data line starts with the swap device (``/dev/sda3``,
+    ``/swapfile``, ...). The ``Filename ...`` header and blank or
+    malformed lines are skipped; duplicates are dropped, keeping
+    the first occurrence.
+    """
+    devices: list[str] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts or parts[0] == "Filename":
+            continue
+        if parts[0] not in seen:
+            seen.add(parts[0])
+            devices.append(parts[0])
+    return devices
+
+
 def layout_summary_lines(disk: Disk, layout: DiskLayout, plan: list[list[str]]) -> list[str]:
     """Human-readable layout summary for the Finalize confirmation."""
     size = disk.size_text or format_mib(disk.size_mib)
@@ -535,14 +645,20 @@ def layout_summary_lines(disk: Disk, layout: DiskLayout, plan: list[list[str]]) 
 def split_plan(plan: list[list[str]]) -> tuple[list[list[str]], list[list[str]]]:
     """Split ``plan`` into (phase 1, phase 2).
 
-    Phase 1 is everything before the first ``mkdir``/``mount`` command
-    (wipe, partitions, per-partition wipefs, swap, encryption,
-    filesystems); phase 2 is the ``mkdir``/``mount`` commands from
-    there on. Plans are built in that order, so the first mkdir/mount
-    is a reliable boundary.
+    The boundary is the first ``luksOpen`` when encrypting (so phase 1
+    ends after ``luksFormat`` and the unencrypted ``/efi``/``/boot``
+    ``mkfs`` commands, with no unlock and no mapper ``mkfs``), and
+    the first ``mkdir``/``mount`` otherwise. Plans are built in that
+    order, so the first such command is a reliable boundary. Phase 2
+    therefore starts with ``luksOpen`` (plus encrypted ``mkfs``)
+    when encrypting, and with the root ``mkdir``/``mount`` otherwise.
     """
     for index, command in enumerate(plan):
-        if command and command[0] in ("mkdir", "mount"):
+        if not command:
+            continue
+        if command[0] in ("mkdir", "mount") or (
+                command[0] == "cryptsetup" and len(command) >= 2
+                and command[1] == "luksOpen"):
             return list(plan[:index]), list(plan[index:])
     return list(plan), []
 
@@ -562,11 +678,15 @@ class DisksStep(Step):
         "manually in the shell and mark this step finished."
     )
 
-    def __init__(self, *, disk_fetcher=None, meminfo_reader=None) -> None:
+    def __init__(self, *, disk_fetcher=None, meminfo_reader=None,
+                 swaps_reader=None) -> None:
         # Injectable read-only data sources (tests use fixtures):
-        # disk_fetcher(ctx) -> list[Disk]; meminfo_reader() -> str | int.
+        # disk_fetcher(ctx) -> list[Disk]; meminfo_reader() -> str | int;
+        # swaps_reader() -> str | Path (``/proc/swaps`` text, or a path
+        # whose contents are read). Default reads SWAPS_PATH.
         self._disk_fetcher = disk_fetcher
         self._meminfo_reader = meminfo_reader
+        self._swaps_reader = swaps_reader
 
     # -- data fetching -----------------------------------------------------
 
@@ -601,6 +721,22 @@ class DisksStep(Step):
             return parse_meminfo_kib(MEMINFO_PATH.read_text(encoding="utf-8"))
         except Exception:
             return None
+
+    def _fetch_swaps_text(self) -> str:
+        """Return ``/proc/swaps`` text via the injected reader or SWAPS_PATH.
+
+        Raises on any failure (reader error, unreadable file, bad
+        return type) so the caller can fail closed; callers must not
+        treat a missing listing as "no swap".
+        """
+        if self._swaps_reader is not None:
+            raw = self._swaps_reader()
+            if isinstance(raw, str):
+                return raw
+            if isinstance(raw, Path):
+                return raw.read_text(encoding="utf-8")
+            raise TypeError(f"swaps_reader returned unsupported type: {type(raw)!r}")
+        return SWAPS_PATH.read_text(encoding="utf-8")
 
     # -- result / state helpers --------------------------------------------
 
@@ -781,16 +917,47 @@ class DisksStep(Step):
 
     # -- pre-flight --------------------------------------------------------
 
-    def _preflight(self, ctx: StepContext) -> RunResult | None:
+    def _preflight(self, ctx: StepContext, disk: Disk) -> RunResult | None:
         """Clean up leftovers from a previous run before phase 1.
 
-        Unmounts any existing mounts under ``/mnt/gentoo`` (deepest
-        first, stopping on the first failure), then closes open LUKS
+        In order, stopping on the first failure: ``swapoff`` any
+        active swap device that is a partition of ``disk`` (parsed
+        from ``/proc/swaps`` via :func:`parse_swaps` -- the ``swaps``
+        binary does not exist on Gentoo; a leftover swap is what
+        makes a re-run fail with "device busy" even with nothing
+        mounted),
+        then unmount every mount under ``/mnt/gentoo`` and every
+        mount whose device is a partition of ``disk`` anywhere on
+        the system (deepest first, via
+        :func:`parse_preflight_unmounts`), then close open LUKS
         mappers ``root``/``home`` -- but only after a read-only
         existence check (``test -e /dev/mapper/<name>``). Returns a
         failure result on the first problem, ``None`` when clean.
         Assumes non-dry-run (``_execute_plan`` guards dry-run first).
         """
+        try:
+            swaps_text = self._fetch_swaps_text()
+        except Exception:
+            return self._execution_failure(
+                ctx, stage="pre-flight", command=["cat", str(SWAPS_PATH)],
+                returncode=1, log_path=None,
+                detail=f"Could not read {SWAPS_PATH} to check for a "
+                       "leftover swap on the target disk; refusing "
+                       "to continue.")
+        for device in parse_swaps(swaps_text):
+            if not is_partition_of_disk(device, disk):
+                continue
+            command = ["swapoff", device]
+            result = runner.run_command(
+                list(command), log_dir=ctx.log_dir, dry_run=False,
+                suspend=ctx.suspended)
+            if result.returncode != 0:
+                return self._execution_failure(
+                    ctx, stage="pre-flight", command=command,
+                    returncode=result.returncode, log_path=result.log_path,
+                    detail=f"Could not deactivate swap device {device} "
+                           "from a previous run; execution stopped "
+                           "before partitioning.")
         capture = runner.capture_command(
             ["mount"], log_dir=ctx.log_dir, dry_run=False,
             suspend=ctx.suspended)
@@ -800,7 +967,7 @@ class DisksStep(Step):
                 returncode=capture.returncode, log_path=capture.log_path,
                 detail="Could not list current mounts to check for "
                        "existing /mnt/gentoo mounts; refusing to continue.")
-        for mountpoint in parse_mounted_under(capture.stdout):
+        for mountpoint in parse_preflight_unmounts(capture.stdout, disk):
             command = ["umount", mountpoint]
             result = runner.run_command(
                 list(command), log_dir=ctx.log_dir, dry_run=False,
@@ -834,13 +1001,14 @@ class DisksStep(Step):
 
     def _run_phase1(self, ctx: StepContext, disk: Disk,
                     phase1: list[list[str]]) -> RunResult | None:
-        """Run phase 1 (wipe/partitions, swap, encryption, filesystems).
+        """Run phase 1 (wipe/partitions, swap, luksFormat, unencrypted mkfs).
 
         Cryptsetup commands get a terminal ``announce`` so the user
         knows what prompt to expect. Verifies the partition count
-        after the last partitioning command and each mapper after
-        its ``luksOpen``. Returns a failure result on the first
-        problem, ``None`` on success.
+        after the last partitioning command. Phase 1 never unlocks a
+        LUKS container (no ``luksOpen``) and never formats a mapper
+        device -- both happen in phase 2. Returns a failure result
+        on the first problem, ``None`` on success.
         """
         expected_partitions = sum(
             1 for cmd in phase1 if cmd and cmd[0] == "parted" and "mkpart" in cmd)
@@ -862,14 +1030,17 @@ class DisksStep(Step):
                 failure = self._verify_partition_count(ctx, disk, expected_partitions)
                 if failure is not None:
                     return failure
-            elif command[0] == "cryptsetup" and len(command) >= 4 and command[1] == "luksOpen":
-                failure = self._verify_mapper(ctx, command[3])
-                if failure is not None:
-                    return failure
         return None
 
     def _run_phase2(self, ctx: StepContext, phase2: list[list[str]]) -> RunResult | None:
-        """Run phase 2 (mkdir/mounts), verifying mounts at the end."""
+        """Run phase 2 (luksOpen, encrypted mkfs, mkdir/mounts).
+
+        Cryptsetup ``luksOpen`` commands get a terminal ``announce``
+        and each mapper device is verified (``test -e``) immediately
+        after its ``luksOpen``, before any mapper ``mkfs`` runs.
+        Mounts are verified at the end. Returns a failure result on
+        the first problem, ``None`` on success.
+        """
         mountpoints = [cmd[2] for cmd in phase2 if cmd and cmd[0] == "mount" and len(cmd) >= 3]
         mounts_done = 0
         for command in phase2:
@@ -883,6 +1054,10 @@ class DisksStep(Step):
                     command=command, returncode=result.returncode,
                     log_path=result.log_path,
                     detail="The command failed; later stages were not run.")
+            if command[0] == "cryptsetup" and len(command) >= 4 and command[1] == "luksOpen":
+                failure = self._verify_mapper(ctx, command[3])
+                if failure is not None:
+                    return failure
             if command[0] == "mount":
                 mounts_done += 1
                 if mounts_done == len(mountpoints):
@@ -902,10 +1077,11 @@ class DisksStep(Step):
             return "mount"
         info = [
             f"Phase 1 complete for /dev/{disk.name}: partitioning, "
-            "swap, encryption and filesystems are done.",
-            "Mount now runs phase 2 (mkdir/mount). Back to "
-            "partitioning returns to the layout editor without "
-            "recording executed.",
+            "swap, LUKS formatting and unencrypted filesystems are done.",
+            "Mount now runs phase 2 (unlock, encrypted filesystems, "
+            "mkdir/mount). Back to partitioning returns to the layout "
+            "editor without recording executed (LUKS containers stay "
+            "unformatted).",
         ]
         while True:
             outcome = ctx.ui.show_menu(
@@ -932,12 +1108,14 @@ class DisksStep(Step):
                       layout: DiskLayout, plan: list[list[str]]) -> RunResult:
         """Execute ``plan`` in two phases; rc 0 only after both succeed.
 
-        Pre-flight unmounts existing ``/mnt/gentoo`` mounts and
+        Pre-flight deactivates leftover swap and unmounts existing
+        mounts of this disk (plus any ``/mnt/gentoo`` mount), then
         closes open ``root``/``home`` LUKS mappers. Phase 1 (wipe,
-        partitions, swap, encryption, filesystems) then runs, after
-        which ``partitioned: true`` is recorded and the intermediate
-        Mount now / Back to partitioning / Shell escape / Quit menu
-        is shown. Mounting (phase 2) runs only on "Mount now";
+        partitions, swap, ``luksFormat`` only, unencrypted ``mkfs``)
+        then runs, after which ``partitioned: true`` is recorded and
+        the intermediate Mount now / Back to partitioning / Shell
+        escape / Quit menu is shown. Phase 2 (``luksOpen``, encrypted
+        ``mkfs``, then mkdir/mounts) runs only on "Mount now";
         ``executed: true`` is recorded only after phase 2 (including
         mount verification) succeeds. "Back to partitioning" returns
         a result whose summary starts with
@@ -961,7 +1139,7 @@ class DisksStep(Step):
                         f"({len(plan)} commands) was not executed and "
                         "nothing was recorded as executed.")
         self._clear_execution_claims(ctx)
-        failure = self._preflight(ctx)
+        failure = self._preflight(ctx, disk)
         if failure is not None:
             return failure
         phase1, phase2 = split_plan(plan)
@@ -982,17 +1160,19 @@ class DisksStep(Step):
                 summary=(BACK_TO_PARTITIONING_SUMMARY + " Phase 1 "
                          f"completed for /dev/{disk.name} and "
                          "partitioned: true was recorded, but phase 2 "
-                         "(mounts) did not run and executed was not "
-                         "recorded."))
+                         "(unlock, encrypted filesystems and mounts) "
+                         "did not run and executed was not recorded; "
+                         "LUKS containers stay unformatted."))
         if choice == "quit":
             return self._result(
                 ctx, returncode=1,
                 message="gentoo-install disks: phase 1 complete for "
                         f"/dev/{disk.name}; quit before mounting.",
                 summary="Quit after phase 1: partitioning, swap, "
-                        "encryption and filesystems are done and "
-                        "partitioned: true was recorded, but phase 2 "
-                        "(mounts) did not run and executed was not "
+                        "LUKS formatting and unencrypted filesystems "
+                        "are done and partitioned: true was recorded, "
+                        "but phase 2 (unlock, encrypted filesystems "
+                        "and mounts) did not run and executed was not "
                         "recorded.")
         failure = self._run_phase2(ctx, phase2)
         if failure is not None:
@@ -1386,11 +1566,13 @@ __all__ = [
     "LUKS_OPEN_ANNOUNCE",
     "MEMINFO_PATH",
     "MOUNT_POINT",
+    "SWAPS_PATH",
     "PartitionInfo",
     "PartitionSpec",
     "DisksStep",
     "build_plan",
     "default_layout",
+    "is_partition_of_disk",
     "drive_menu_item",
     "fixed_size_mib",
     "format_mib",
@@ -1399,8 +1581,11 @@ __all__ = [
     "layout_to_dict",
     "parse_lsblk_json",
     "parse_meminfo_kib",
+    "parse_mounted_for_disk",
     "parse_mounted_under",
     "parse_parted_partition_count",
+    "parse_preflight_unmounts",
+    "parse_swaps",
     "parse_size_mib",
     "parted_print_command",
     "partition_device",
