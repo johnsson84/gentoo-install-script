@@ -26,12 +26,14 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** tasks 5–10 **pushed** (5–9 live-checked good;
-  task 10 awaiting live check). Task 11 (btrfs subvolumes + omission
-  notice) **pushed**, awaiting the lead's live check. After
-  confirmation: "The stage file" (Round 5). Open suggestions recorded
-  below (LUKS text in the Back-to-partitioning result summary;
-  dynamic-vs-zero left margin; two pre-existing minors). **Reminders:** if encryption was used,
+- **Next step:** tasks 5–11 **pushed**; task 11 live-checked —
+  subvolumes work, but the omission notice rendered EMPTY in curses
+  (flat info line wider than the terminal is silently dropped).
+  Task 12 (wrap flat info lines in curses) finalised in SPEC, coder
+  starting. After task 12's live check: "The stage file" (Round 5).
+  Open suggestions recorded below (LUKS text in the Back-to-
+  partitioning result summary; dynamic-vs-zero left margin; two
+  pre-existing minors). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -1081,6 +1083,33 @@ implemented until the lead agrees.
   notice text not tailored per layout; notice shown in dry-run.
 - Manager final check: **passed** (2027-01-01) — 307 tests OK;
   docs untouched by workers; artifacts cleaned; nothing destructive.
+
+### Round 4 — task 12: wrap flat info lines (empty notice fix)
+
+- Status: **finalised** (2027-01-01) — approved by the lead
+  ("We fix this the way you propose"). Fresh max-3 loop.
+- Live-check finding (lead, 2027-01-01, task 11): the subvolume
+  omission notice appeared EMPTY in curses. Root cause: the notice is
+  one ~350-char string passed via `info_lines`; the curses backend
+  draws flat info lines one-string-per-line at
+  `x = (cols - len(line)) // 2`, so a line wider than the terminal
+  gets a negative x and `_addstr`'s guard silently skips it. Any flat
+  info line wider than the terminal would vanish in curses.
+- Lead-approved fix (2027-01-01):
+  1. Curses backend: word-safe-wrap each flat `info_lines` entry at
+     the available width (reuse `wrap_word_safe`) and draw the wrapped
+     lines centred below the box.
+  2. Regression tests: the notice renders in curses (non-empty,
+     wrapped, never mid-word); a deliberately over-long flat info line
+     is visible, not dropped.
+  3. No visual change on screens whose info lines are short (wrap is
+     a no-op there). Flat look stays centred (not sections) unless the
+     lead says otherwise.
+- Tasks:
+  1. ui.py `CursesUI._draw`: wrap flat info lines word-safely before
+     drawing (geometry/footers account for the wrapped line count).
+  2. Tests as above; existing tests adapted, none weakened.
+- Safety: display only; simulated; lead live-checks after push.
 
 ### Round 4 — closing audit of "Preparing the disks" (2027-01-01)
 
