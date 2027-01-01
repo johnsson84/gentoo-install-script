@@ -561,6 +561,99 @@ class TestCursesSectionsAndBox(unittest.TestCase):
 
 
 @unittest.skipIf(ui.curses is None, "curses is not available")
+class TestCursesFlatInfoWrapping(unittest.TestCase):
+    """Round 4 task 12: flat ``info_lines`` entries wider than the
+    terminal are word-safe wrapped and drawn centred below the box instead
+    of vanishing through the ``_addstr`` negative-x guard (task 11 live
+    check: the subvolume omission notice rendered EMPTY in curses)."""
+
+    def _draw(self, rows, cols, info_lines, items=("Continue", "Back")):
+        fake = FakeStdscr(rows, cols)
+        obj = object.__new__(ui.CursesUI)  # bypass __init__ (no terminal)
+        obj._stdscr = fake
+        obj._draw((), "T", list(items), 0, list(info_lines),
+                  ui.FOOTER_HINT, ())
+        return fake
+
+    @staticmethod
+    def _info_draws(fake, items):
+        """Drawn texts that are neither box borders, title, footer nor
+        menu item text; i.e. exactly the flat info lines as rendered."""
+        skip = set(items) | {"T", ui.FOOTER_HINT}
+        return [text for _y, _x, text, _a in fake.calls
+                if text not in skip and not text[:1] in ("╔", "║", "╚")]
+
+    def test_omission_notice_renders_non_empty_and_wrapped(self):
+        # Regression test for the task 11 live-check finding: the real
+        # ~350-char SUBVOLUME_OMISSION_NOTICE must be visible in curses.
+        from gentoo_install.steps.disks import SUBVOLUME_OMISSION_NOTICE
+        cols = 80
+        fake = self._draw(60, cols, [SUBVOLUME_OMISSION_NOTICE])
+        rendered = self._info_draws(fake, ("Continue", "Back"))
+        # Non-empty: every word of the notice survives, in order, and the
+        # notice spans multiple wrapped lines (never mid-word).
+        self.assertTrue(rendered)
+        self.assertGreater(len(rendered), 1)
+        self.assertEqual(" ".join(rendered).split(),
+                         SUBVOLUME_OMISSION_NOTICE.split())
+        # Every wrapped line fits the terminal and is centred.
+        for _y, x, text, _a in fake.calls:
+            if text in rendered:
+                self.assertLessEqual(len(text), cols)
+                self.assertEqual(x, (cols - len(text)) // 2)
+
+    def test_over_long_flat_info_line_is_visible_not_dropped(self):
+        # A deliberately over-long flat info line (wider than the whole
+        # terminal) must render as wrapped lines, not be dropped.
+        line = " ".join(f"word{i:03d}" for i in range(60))  # > 40 cols
+        cols = 40
+        fake = self._draw(60, cols, [line])
+        rendered = self._info_draws(fake, ("Continue", "Back"))
+        self.assertGreater(len(rendered), 1)
+        self.assertEqual(" ".join(rendered).split(), line.split())
+        # Nothing dropped at the right edge: no drawn text is truncated.
+        for text in rendered:
+            self.assertLessEqual(len(text), cols)
+        # The raw un-wrapped line is never handed to addstr as a whole.
+        self.assertNotIn(line, [t for _y, _x, t, _a in fake.calls])
+
+    def test_footer_sits_below_the_wrapped_info_lines(self):
+        # Geometry accounts for the wrapped line count: the footer is
+        # drawn one row below the LAST wrapped info line, on screen.
+        line = " ".join(f"word{i:03d}" for i in range(60))
+        # 80 columns: wide enough that FOOTER_HINT itself is not dropped
+        # by the pre-existing negative-x guard (task 12 covers flat info
+        # lines only; the footer keeps its old behaviour).
+        rows, cols = 60, 80
+        fake = self._draw(rows, cols, [line])
+        skip = {"Continue", "Back", "T", ui.FOOTER_HINT}
+        info_ys = [y for y, _x, text, _a in fake.calls
+                   if text not in skip and not text[:1] in ("╔", "║", "╚")]
+        footer_ys = [y for y, _x, text, _a in fake.calls
+                     if text == ui.FOOTER_HINT]
+        self.assertEqual(len(footer_ys), 1)
+        # Existing layout: one blank row between the info block and the
+        # footer (footer_y = first_info_y + wrapped_count + 1), so the
+        # footer tracks the WRAPPED line count -- had the raw one-string
+        # count been used, the footer would sit higher than the rendered
+        # lines. It must stay on screen.
+        self.assertEqual(footer_ys[0], max(info_ys) + 2)
+        self.assertLess(footer_ys[0], rows)
+
+    def test_short_info_lines_are_unchanged(self):
+        # Wrap is a no-op when the line fits: same number of drawn info
+        # texts, identical content, centred exactly as before.
+        cols = 80
+        lines = ["a short line", "another short one"]
+        fake = self._draw(24, cols, lines)
+        rendered = self._info_draws(fake, ("Continue", "Back"))
+        self.assertEqual(rendered, lines)
+        for _y, x, text, _a in fake.calls:
+            if text in lines:
+                self.assertEqual(x, (cols - len(text)) // 2)
+
+
+@unittest.skipIf(ui.curses is None, "curses is not available")
 class TestCursesMenuHighlightAndPadding(unittest.TestCase):
     """Round 4 task 9: the selected item's reverse highlight covers
     ONLY the item text (box padding stays in the normal attribute), and

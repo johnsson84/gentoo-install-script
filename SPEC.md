@@ -26,14 +26,13 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** tasks 5–11 **pushed**; task 11 live-checked —
-  subvolumes work, but the omission notice rendered EMPTY in curses
-  (flat info line wider than the terminal is silently dropped).
-  Task 12 (wrap flat info lines in curses) finalised in SPEC, coder
-  starting. After task 12's live check: "The stage file" (Round 5).
-  Open suggestions recorded below (LUKS text in the Back-to-
-  partitioning result summary; dynamic-vs-zero left margin; two
-  pre-existing minors). **Reminders:** if encryption was used,
+- **Next step:** tasks 5–11 **pushed** (task 11 live-checked:
+  subvolumes work; empty-notice bug became task 12). Task 12
+  (wrap flat info lines in curses) **pushed**, awaiting the lead's
+  live check. After confirmation: "The stage file" (Round 5). Open
+  suggestions recorded below (LUKS text in the Back-to-partitioning
+  result summary; dynamic-vs-zero left margin; two pre-existing
+  minors). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -1110,6 +1109,17 @@ implemented until the lead agrees.
      drawing (geometry/footers account for the wrapped line count).
   2. Tests as above; existing tests adapted, none weakened.
 - Safety: display only; simulated; lead live-checks after push.
+- Status: **pushed** (2027-01-01), awaiting the lead's live check.
+- Implementation notes: `CursesUI._draw` word-safe-wraps each flat
+  `info_lines` entry at `max(1, cols)` via `wrap_word_safe`; short
+  lines pass through byte-identical; geometry and footer track the
+  wrapped count. 311 tests (+4).
+- Review verdict: **PASS** (2027-01-01, first attempt). Notes: a
+  single word wider than the terminal still vanishes (documented
+  trade-off of word-safe wrapping); the footer/hint is not wrapped
+  (pre-existing, out of scope).
+- Manager final check: **passed** (2027-01-01) — 311 tests OK;
+  docs untouched by workers; artifacts cleaned; nothing destructive.
 
 ### Round 4 — closing audit of "Preparing the disks" (2027-01-01)
 

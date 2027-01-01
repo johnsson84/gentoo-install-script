@@ -456,9 +456,21 @@ class CursesUI(BaseUI):
         sections = [list(section) for section in (info_sections or ()) if section]
         block = (section_lines(sections, max(1, cols - CONTENT_LEFT_MARGIN))
                  if sections else [])
+        # Flat info lines are word-safe wrapped (Round 4 task 12): a line
+        # wider than the terminal used to get a negative centring x and be
+        # silently skipped by the ``_addstr`` guard (task 11 live check:
+        # the subvolume omission notice rendered EMPTY). Wrapping at the
+        # terminal width fixes that; lines that already fit pass through
+        # unchanged, so short-line screens are visually untouched.
+        flat_info: list[str] = []
+        for line in info_lines:
+            if len(line) <= cols:
+                flat_info.append(line)
+            else:
+                flat_info.extend(wrap_word_safe(line, max(1, cols)))
         x, y, width, height = compute_box_geometry(
             cols, rows, len(items), len(title),
-            0 if block else len(info_lines) + 1,
+            0 if block else len(flat_info) + 1,
             max((len(i) for i in items), default=0),
         )
         if block:
@@ -524,9 +536,9 @@ class CursesUI(BaseUI):
             footer_y = box_top + height + 1
         else:
             info_top = box_top + 1 + len(items) + 2
-            for i, line in enumerate(info_lines):
+            for i, line in enumerate(flat_info):
                 self._addstr(info_top + i, (cols - len(line)) // 2, line)
-            footer_y = info_top + len(info_lines) + 1
+            footer_y = info_top + len(flat_info) + 1
         if footer:
             self._addstr(footer_y, (cols - len(footer)) // 2, footer)
         if hint:
