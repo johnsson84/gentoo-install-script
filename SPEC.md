@@ -26,13 +26,12 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** tasks 5–8 **pushed**; tasks 5–7 live-checked by
-  the lead (good); task 8 live-checked — lead asked for two tweaks,
-  now task 9 (warning section + highlight/padding), coder starting.
-  After task 9's live check: "The stage file" (Round 5). Open
-  suggestions recorded below (LUKS text in the Back-to-partitioning
-  result summary; dynamic-vs-zero left margin; two pre-existing
-  minors). **Reminders:** if encryption was used,
+- **Next step:** tasks 5–8 **pushed** (5–7 live-checked good; 8
+  live-checked, tweaks became task 9). Task 9 **pushed**, awaiting
+  the lead's live check. After confirmation: "The stage file"
+  (Round 5). Open suggestions recorded below (LUKS text in the Back-
+  to-partitioning result summary; dynamic-vs-zero left margin; two
+  pre-existing minors). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -938,6 +937,19 @@ implemented until the lead agrees.
      highlight covers only the text; padding symmetric on both sides
      of every row; existing tests adapted, none weakened.
 - Safety: display only; simulated; lead live-checks after push.
+- Status: **pushed** (2027-01-01), awaiting the lead's live check.
+- Implementation notes: disks.py confirmation passes three sections
+  (summary, commands, warning); ui.py curses: new
+  `center_in_width` centres every menu row, selected row draws the
+  reverse attr on the text cells only (padding/borders normal);
+  blocked rows keep whole-row dim. 293 tests (+6).
+- Review verdict: **PASS** (2027-01-01, first attempt). Notes: odd
+  padding remainder goes to the right side; blocked rows keep
+  whole-row dim (only the reverse highlight was scoped to text-only
+  — lead may want dim text-only too); `center_in_width` not in
+  `__all__` (harmless).
+- Manager final check: **passed** (2027-01-01) — 293 tests OK;
+  docs untouched by workers; artifacts cleaned; nothing destructive.
 
 ---
 

@@ -775,10 +775,11 @@ class TestEditorViaRealPlainTextUI(unittest.TestCase):
         self.assertTrue(state.data["disks"]["executed"])
 
     def test_finalize_confirmation_rendered_as_sections_with_box_below(self):
-        # Round 4 task 8 (plain backend): through the real plain-text
-        # backend, the confirmation shows the two sections left-aligned
-        # and separated by -------- lines, with the Yes/No menu box
-        # BELOW all sections -- the intermediate screen's look.
+        # Round 4 task 9 (plain backend): through the real plain-text
+        # backend, the confirmation shows the three sections left-
+        # aligned and separated by -------- lines (the warning is its
+        # own section), with the Yes/No menu box BELOW all sections --
+        # the intermediate screen's look.
         from gentoo_install.ui import PLAIN_FOOTER_HINT, PlainTextUI
         answers = iter(["1", "7", "1", "1"])  # drive, Finalize, Yes, Mount
         buf = io.StringIO()
@@ -801,10 +802,10 @@ class TestEditorViaRealPlainTextUI(unittest.TestCase):
         # Screens: drive, editor, confirmation, intermediate menu.
         self.assertGreaterEqual(len(footers), 3)
         confirm = lines[footers[1] + 1:footers[2]]
-        # The confirmation content: prompt + summary, separator, phase 1
-        # commands + warning, separator, then the menu box.
+        # The confirmation content: prompt + summary, separator, phase
+        # 1 commands, separator, warning, separator, then the menu box.
         self.assertIn("Finalize this layout?", confirm)
-        self.assertEqual(confirm.count(SECTION_SEPARATOR), 2)
+        self.assertEqual(confirm.count(SECTION_SEPARATOR), 3)
         plan = build_plan(make_disk(),
                           default_layout(make_disk(),
                                          parse_meminfo_kib(MEMINFO_16G)))
@@ -822,9 +823,15 @@ class TestEditorViaRealPlainTextUI(unittest.TestCase):
         self.assertLess(seps[0], i_header)
         self.assertLess(i_header, i_first)
         self.assertLess(i_first, seps[1])
+        # The warning is its own section, between the 2nd and 3rd
+        # separators (Round 4 task 9).
+        i_warn = next(i for i, ln in enumerate(confirm)
+                      if ln.startswith("Confirming WIPES"))
+        self.assertLess(seps[1], i_warn)
+        self.assertLess(i_warn, seps[2])
         # The Yes/No box sits below all sections.
         i_box = next(i for i, ln in enumerate(confirm) if ln.startswith("╔"))
-        self.assertLess(seps[1], i_box)
+        self.assertLess(seps[2], i_box)
         # Left-aligned sections: every rendered content line sits at the
         # common left margin (the word-safe wrapping drops indentation).
         content = [ln for ln in confirm
@@ -841,10 +848,11 @@ class TestEditorViaRealPlainTextUI(unittest.TestCase):
 @unittest.skipIf(_curses is None, "curses is not available")
 class TestFinalizeConfirmationCursesRendering(unittest.TestCase):
     def test_sections_separated_and_menu_box_below(self):
-        # Round 4 task 8 (curses backend): drive through to the
-        # confirmation and decline; its two sections are drawn
+        # Round 4 task 9 (curses backend): drive through to the
+        # confirmation and decline; its three sections are drawn
         # left-aligned at the common margin, separated by --------
-        # lines, with the double-line Yes/No box below all sections.
+        # lines (the warning is its own section), with the double-line
+        # Yes/No box below all sections.
         from gentoo_install import ui as ui_mod
         keys = ([ord("\n")]  # drive screen: select sda
                 + [_curses.KEY_DOWN] * 6 + [ord("\n")]  # editor: Finalize
@@ -861,13 +869,13 @@ class TestFinalizeConfirmationCursesRendering(unittest.TestCase):
             with self.assertRaises(StepBack):
                 step.run(make_ctx(tmp, curses_ui, state=state))
         texts = [c[2] for c in stdscr.calls]
-        # Only the confirmation screen carries sections: exactly two
-        # separator lines were drawn, both at the common left margin.
+        # Only the confirmation screen carries sections: exactly three
+        # separator lines were drawn, all at the common left margin.
         seps = [i for i, t in enumerate(texts)
                 if t == ui_mod.SECTION_SEPARATOR]
-        self.assertEqual(len(seps), 2)
+        self.assertEqual(len(seps), 3)
         # Section order: prompt + layout summary, separator, phase 1
-        # commands, separator, then the menu box below.
+        # commands, separator, warning, separator, then the menu box.
         i_prompt = texts.index("Finalize this layout?")
         i_disk = texts.index("Disk: /dev/sda (512G)")
         i_header = texts.index("Phase 1 commands (wipe, partition, swap, "
@@ -878,9 +886,16 @@ class TestFinalizeConfirmationCursesRendering(unittest.TestCase):
         self.assertLess(seps[0], i_header)
         self.assertLess(i_header, i_first)
         self.assertLess(i_first, seps[1])
-        i_box = next(i for i in range(seps[1] + 1, len(texts))
+        # The warning is its own section between the 2nd and 3rd
+        # separators (wrapped at the terminal width, so find its first
+        # wrapped line rather than the full text).
+        i_warn = next(i for i in range(seps[1] + 1, seps[2])
+                      if texts[i].startswith("Confirming WIPES"))
+        self.assertLess(seps[1], i_warn)
+        self.assertLess(i_warn, seps[2])
+        i_box = next(i for i in range(seps[2] + 1, len(texts))
                      if texts[i].startswith("╔"))
-        self.assertLess(seps[1], i_box)
+        self.assertLess(seps[2], i_box)
         # All section content shares the one left margin.
         xs = {c[1] for c in stdscr.calls
               if c[2] in ("Finalize this layout?",
@@ -1247,20 +1262,21 @@ class TestExecution(unittest.TestCase):
         for cmd in phase2:
             self.assertNotIn(shlex.join(cmd), confirm_info)
 
-    def test_finalize_confirmation_renders_two_sections(self):
-        # Round 4 task 8: the confirmation is rendered via info_sections
-        # (no flat info lines): section 1 = prompt + layout summary,
-        # section 2 = phase 1 command list + the confirmation warning.
-        # The backends draw the sections left-aligned, separated by
-        # -------- lines, with the Yes/No menu box below (see the real
-        # backend rendering tests).
+    def test_finalize_confirmation_renders_three_sections(self):
+        # Round 4 task 9: the confirmation is rendered via
+        # info_sections (no flat info lines): section 1 = prompt +
+        # layout summary, section 2 = phase 1 command list, section 3
+        # = the confirmation warning as its OWN section. The backends
+        # draw the sections left-aligned, separated by -------- lines,
+        # with the Yes/No menu box below (see the real backend
+        # rendering tests).
         ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(ui, state=State())
         self.assertEqual(result.returncode, 0)
         entry = ui.menus_seen[2]
         self.assertEqual(entry[2], [])  # no flat info lines any more
         sections = entry[4]
-        self.assertEqual(len(sections), 2)
+        self.assertEqual(len(sections), 3)
         # Section 1: the prompt leads the layout summary, and the
         # summary's "Commands:" line counts the phase 1 list shown in
         # section 2 -- not the whole plan (phase 1 + phase 2).
@@ -1271,7 +1287,8 @@ class TestExecution(unittest.TestCase):
         self.assertNotIn(f"  Commands: {len(phase1) + len(phase2)}",
                          sections[0])
         # Section 2: the phase 1 header, then the numbered phase 1
-        # commands in order, then the confirmation warning last.
+        # commands in order -- and nothing else (the warning moved to
+        # its own section 3 in Round 4 task 9).
         self.assertEqual(
             sections[1][0],
             "Phase 1 commands (wipe, partition, swap, "
@@ -1282,7 +1299,10 @@ class TestExecution(unittest.TestCase):
             self.assertIn(line, sections[1])
             positions.append(sections[1].index(line))
         self.assertEqual(positions, sorted(positions))
-        self.assertTrue(sections[1][-1].startswith("Confirming WIPES"))
+        self.assertNotIn(sections[2][0], sections[1])
+        # Section 3: the confirmation warning, alone.
+        self.assertEqual(len(sections[2]), 1)
+        self.assertTrue(sections[2][0].startswith("Confirming WIPES"))
         # Phase 2 commands are not on the confirmation anywhere.
         for cmd in phase2:
             self.assertNotIn(shlex.join(cmd), sections_text(entry))
@@ -1302,8 +1322,9 @@ class TestExecution(unittest.TestCase):
         self.assertNotIn("unlock", info.lower())
 
     def test_finalize_confirmation_encrypted_header_mentions_luks(self):
-        # Round 4 task 8: with encryption on the header lists LUKS
+        # Round 4 task 8/9: with encryption on the header lists LUKS
         # format, and "Commands:" counts the (different) phase 1 list.
+        # Round 4 task 9: the confirmation has three sections.
         ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(
             ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
@@ -1311,7 +1332,7 @@ class TestExecution(unittest.TestCase):
         entry = ui.menus_seen[3]
         self.assertEqual(entry[2], [])  # no flat info lines any more
         sections = entry[4]
-        self.assertEqual(len(sections), 2)
+        self.assertEqual(len(sections), 3)
         self.assertEqual(
             sections[1][0],
             "Phase 1 commands (wipe, partition, swap, LUKS format, "

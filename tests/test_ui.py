@@ -511,9 +511,13 @@ class TestCursesSectionsAndBox(unittest.TestCase):
     def test_long_section_lines_wrap_without_mid_word_breaks(self):
         text = "wrapping keeps whole words intact on every line"
         fake = self._draw(40, 24, info_sections=[[text]])
-        wrapped = [t for _y, _x, t, _a in fake.calls
-                   if t not in ("T", ui.FOOTER_HINT, ui.SECTION_SEPARATOR)
-                   and t[:1] not in ("╔", "║", "╚")]
+        # Menu rows are excluded as a whole (task 9 draws the selected
+        # item's text as its own addstr call on the item row).
+        menu_rows = {y for y, _x, t, _a in fake.calls
+                     if t[:1] in ("╔", "║", "╚")}
+        wrapped = [t for y, _x, t, _a in fake.calls
+                   if y not in menu_rows
+                   and t not in ("T", ui.FOOTER_HINT, ui.SECTION_SEPARATOR)]
         self.assertEqual(" ".join(wrapped).split(), text.split())
         for ln in wrapped:
             self.assertLessEqual(len(ln), 24 - ui.CONTENT_LEFT_MARGIN)
@@ -554,6 +558,149 @@ class TestCursesSectionsAndBox(unittest.TestCase):
         obj._stdscr = fake
         outcome = obj.show_menu((), "T", ["One"])
         self.assertEqual(outcome.kind, "quit")
+
+
+@unittest.skipIf(ui.curses is None, "curses is not available")
+class TestCursesMenuHighlightAndPadding(unittest.TestCase):
+    """Round 4 task 9: the selected item's reverse highlight covers
+    ONLY the item text (box padding stays in the normal attribute), and
+    every menu row carries symmetric padding inside the box (items are
+    centred within the box width)."""
+
+    ITEMS = ["Alpha", "Beta", "Gamma"]
+
+    def _draw(self, rows, cols, items=None, selected=0,
+              non_selectable=()):
+        fake = FakeStdscr(rows, cols)
+        obj = object.__new__(ui.CursesUI)  # bypass __init__ (no terminal)
+        obj._stdscr = fake
+        obj._draw((), "T", list(items if items is not None else self.ITEMS),
+                  selected, [], ui.FOOTER_HINT, non_selectable)
+        return fake
+
+    @staticmethod
+    def _cells(fake):
+        """Render the recorded addstr calls into a (y, x) -> (char, attr)
+        grid; later writes win, like a real screen."""
+        grid = {}
+        for y, x, text, attr in fake.calls:
+            for i, ch in enumerate(text):
+                grid[(y, x + i)] = (ch, attr)
+        return grid
+
+    def _box_top_y(self, fake):
+        """y of the menu box's ╔ border (the only one drawn)."""
+        ys = [y for y, _x, text, _a in fake.calls
+              if text.startswith("╔")]
+        self.assertEqual(len(ys), 1)
+        return ys[0]
+
+    def test_reverse_highlight_covers_only_the_item_text(self):
+        fake = self._draw(24, 60, selected=1)
+        cells = self._cells(fake)
+        top = self._box_top_y(fake)
+        row = top + 1 + 1  # selected item "Beta"
+        rev = sorted(x for (y, x), (_ch, a) in cells.items()
+                     if y == row and a & ui.curses.A_REVERSE)
+        # Exactly the item's own cells are reversed -- the padding and
+        # the border cells around them carry the normal attribute.
+        self.assertEqual(len(rev), len("Beta"))
+        self.assertEqual(rev, list(range(rev[0], rev[0] + len("Beta"))))
+        for x in rev:
+            self.assertEqual(cells[(row, x)][1],
+                             ui.curses.A_REVERSE | ui.curses.A_BOLD)
+        # No other row of the menu box is reverse-highlighted.
+        for (y, _x), (_ch, a) in cells.items():
+            if a & ui.curses.A_REVERSE:
+                self.assertEqual(y, row)
+        # The cells immediately left and right of the text (the box
+        # padding) are in the normal attribute, not reversed.
+        self.assertEqual(cells[(row, rev[0] - 1)][1], 0)
+        self.assertEqual(cells[(row, rev[-1] + 1)][1], 0)
+
+    def test_highlight_of_first_and_last_item_still_only_text(self):
+        for selected in (0, len(self.ITEMS) - 1):
+            fake = self._draw(24, 60, selected=selected)
+            cells = self._cells(fake)
+            top = self._box_top_y(fake)
+            row = top + 1 + selected
+            rev = [x for (y, x), (_ch, a) in cells.items()
+                   if y == row and a & ui.curses.A_REVERSE]
+            self.assertEqual(len(rev), len(self.ITEMS[selected]))
+            # Padding cells of the same row are NOT reversed.
+            space_cells = [x for (y, x), (ch, _a) in cells.items()
+                           if y == row and ch == " "]
+            for x in space_cells:
+                self.assertEqual(cells[(row, x)][1], 0)
+
+    def test_padding_symmetric_on_every_menu_row(self):
+        fake = self._draw(24, 60)
+        cells = self._cells(fake)
+        top = self._box_top_y(fake)
+        for offset, item in enumerate(self.ITEMS):
+            row = top + 1 + offset
+            xs = [x for (y, x), (ch, _a) in cells.items() if y == row]
+            x_left, x_right = min(xs), max(xs)
+            self.assertEqual(cells[(row, x_left)][0], "║")
+            self.assertEqual(cells[(row, x_right)][0], "║")
+            interior = [x for x in range(x_left + 1, x_right)]
+            text_xs = [x for x in interior if cells[(row, x)][0] != " "]
+            left_pad = min(text_xs) - (x_left + 1)
+            right_pad = (x_right - 1) - max(text_xs)
+            # Equal space on both sides: with an odd remainder the right
+            # side carries one extra column (floor/ceil centring).
+            self.assertLessEqual(abs(left_pad - right_pad), 1)
+            self.assertGreaterEqual(left_pad + len(item) + right_pad,
+                                   len(item))
+
+    def test_odd_padding_has_one_extra_column_on_the_right(self):
+        # Items of different lengths inside the same box: the free
+        # space per row is even for the long item and odd for the
+        # short one -- check the floor-left/ceil-right rule directly.
+        items = ["A", "BB", "CCCC"]
+        fake = self._draw(24, 60, items=items)
+        cells = self._cells(fake)
+        top = self._box_top_y(fake)
+        gaps = []
+        for offset in range(len(items)):
+            row = top + 1 + offset
+            xs = [x for (y, x), (ch, _a) in cells.items() if y == row]
+            x_left, x_right = min(xs), max(xs)
+            text_xs = [x for x in range(x_left + 1, x_right)
+                      if cells[(row, x)][0] != " "]
+            gaps.append((min(text_xs) - x_left - 1,
+                        (x_right - 1) - max(text_xs)))
+        for left, right in gaps:
+            # Left padding is the floor, the right the ceil: the right
+            # side may carry at most one extra column.
+            self.assertLessEqual(right - left, 1)
+            self.assertGreaterEqual(left, 0)
+
+    def test_center_in_width_helper(self):
+        self.assertEqual(ui.center_in_width("ab", 6), "  ab  ")
+        self.assertEqual(ui.center_in_width("abc", 6), " abc  ")
+        self.assertEqual(ui.center_in_width("abcd", 6), " abcd ")
+        self.assertEqual(ui.center_in_width("abcdef", 3), "abc")
+        self.assertEqual(ui.center_in_width("ab", 0), "")
+        self.assertEqual(ui.center_in_width("ab", -1), "")
+
+    def test_blocked_row_still_dim_across_whole_row(self):
+        # Non-selectable entries keep their whole-row A_DIM treatment
+        # (task 9 changes the reverse highlight only). The selected
+        # entry here is also blocked-free, so the screen carries exactly
+        # one highlighted row -- the blocked one carries dim, not reverse.
+        fake = self._draw(24, 60, non_selectable=(1,), selected=0)
+        cells = self._cells(fake)
+        top = self._box_top_y(fake)
+        row = top + 1 + 1
+        dimmed = [x for (y, x), (_ch, a) in cells.items()
+                  if y == row and a == ui.curses.A_DIM]
+        self.assertTrue(dimmed)
+        # Reverse appears only on the selected row (top + 1 + 0), never
+        # on the blocked row.
+        for (y, _x), (_ch, a) in cells.items():
+            if a & ui.curses.A_REVERSE:
+                self.assertEqual(y, top + 1)
 
 
 class RecordingUI(ui.BaseUI):

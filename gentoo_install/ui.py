@@ -166,6 +166,22 @@ def section_lines(
     return lines
 
 
+def center_in_width(text: str, width: int) -> str:
+    """Centre ``text`` within ``width`` columns: equal space on both sides.
+
+    Round 4 task 9: every menu item gets symmetric padding inside the
+    box -- the left padding is the floor and the right padding the
+    ceil of half the free space, so an odd remainder gives one extra
+    column on the right. Text longer than ``width`` is truncated to it
+    (never split across the border).
+    """
+    if width <= 0:
+        return ""
+    shown = text[:width]
+    pad = width - len(shown)
+    return " " * (pad // 2) + shown + " " * (pad - pad // 2)
+
+
 def menu_box_top(width: int) -> str:
     """Double-line top border ``╔═...═╗`` of ``width`` columns."""
     if width <= 0:
@@ -472,17 +488,27 @@ class CursesUI(BaseUI):
         box_top = y
         self._addstr(box_top, x, menu_box_top(width))
         blocked = set(non_selectable)
+        inner_width = max(0, width - 2)
         for i, item in enumerate(items):
+            row_y = box_top + 1 + i
+            # Every item is centred in the box: symmetric padding on
+            # both sides of every row (Round 4 task 9).
+            inner = center_in_width(item, inner_width)
             if i in blocked:
-                attr = curses.A_DIM
+                self._addstr(row_y, x, f"║{inner}║", curses.A_DIM)
             elif i == selected:
-                attr = curses.A_REVERSE | curses.A_BOLD
+                # The highlight covers ONLY the item text: the border
+                # and the padding around it stay in the normal
+                # attribute (Round 4 task 9). Draw the plain row
+                # first, then overlay the text with the reverse attr.
+                self._addstr(row_y, x, f"║{' ' * inner_width}║")
+                shown = item[:inner_width]
+                if shown:
+                    pad = inner_width - len(shown)
+                    self._addstr(row_y, x + 1 + pad // 2, shown,
+                                 curses.A_REVERSE | curses.A_BOLD)
             else:
-                attr = 0
-            inner = f"  {item}  "
-            inner_width = max(0, width - 2)
-            inner = inner[:inner_width].ljust(inner_width)
-            self._addstr(box_top + 1 + i, x, f"║{inner}║", attr)
+                self._addstr(row_y, x, f"║{inner}║")
         self._addstr(box_top + 1 + len(items), x, menu_box_bottom(width))
         if block:
             footer_y = box_top + height + 1

@@ -1597,13 +1597,13 @@ class DisksStep(Step):
                     # No plan printing before confirmation: the layout
                     # menu is already the plan, and anything printed
                     # while suspended is overwritten by the TUI redraw.
-                    # Finalize is confirmation-only, rendered as two
-                    # unboxed sections (Round 4 task 8, the structured
-                    # look of the intermediate menu): the layout summary
-                    # (section 1) and the phase 1 command list (section
-                    # 2, with the confirmation warning as its last
-                    # line); the Yes/No menu box sits below the
-                    # sections.
+                    # Finalize is confirmation-only, rendered as three
+                    # unboxed sections (Round 4 task 9, building on task
+                    # 8's structured look of the intermediate menu): the
+                    # layout summary (section 1), the phase 1 command
+                    # list (section 2) and the confirmation warning as
+                    # its OWN section (section 3); the Yes/No menu box
+                    # sits below the sections.
                     phase1, _phase2 = split_plan(plan)
                     summary_lines = layout_summary_lines(disk, layout, phase1)
                     # The header adapts to the layout: no LUKS mention
@@ -1631,7 +1631,7 @@ class DisksStep(Step):
                                    "failure stops immediately; retrying "
                                    "re-executes the full plan from the "
                                    "start.")
-                    sections = [summary_lines, command_lines + [warning]]
+                    sections = [summary_lines, command_lines, [warning]]
                     if self._confirm(ctx, "Finalize this layout?",
                                      info_sections=sections):
                         if ctx.dry_run:
