@@ -14,25 +14,28 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4. Task 4 was live-checked by the lead
-  (2027-01-01): commands on both screens work, but the check
-  produced findings that are now tracked as **tasks 5, 6 and 7**
-  below (lead gave the go-ahead 2027-01-01). Task 4 itself stays
-  awaiting final confirmation once the fixes are live-checked.
-  Fresh max-3 loop per task.
+- **Current round:** Round 4 ("Preparing the disks") — **closed for
+  now by the lead** (2027-01-01): "Now i consider prepare disks
+  section done for now." Tasks 4–12 are thereby live-confirmed as a
+  section (task 12's notice fix confirmed explicitly; subvolumes
+  confirmed explicitly). Fresh max-3 loop per task; a later finding
+  reopens the section as a new task on the lead's go-ahead.
   (Workflow clarified 2026-12-31: a lead report is discussion, not a
   go-ahead; a fix starts a new task within the same round, fresh
   max-3 loop, only on explicit go-ahead.)
+- **Rules change recorded:** AGENTS.md §8 "UI render tests" added
+  (lead-approved 2027-01-01): every screen that renders long free
+  text needs at least one real-backend (FakeStdscr) render test.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** tasks 5–11 **pushed** (task 11 live-checked:
-  subvolumes work; empty-notice bug became task 12). Task 12
-  (wrap flat info lines in curses) **pushed**, awaiting the lead's
-  live check. After confirmation: "The stage file" (Round 5). Open
-  suggestions recorded below (LUKS text in the Back-to-partitioning
-  result summary; dynamic-vs-zero left margin; two pre-existing
-  minors). **Reminders:** if encryption was used,
+- **Next step:** WAIT for the lead's reply about the next chapter —
+  he is reading the handbook and will write what he thinks should
+  happen; the manager checks it and gives his take, then waits for a
+  go-ahead before opening Round 5 ("The stage file"). Do NOT start
+  Round 5 work unprompted. Open suggestions recorded below (LUKS text
+  in the Back-to-partitioning result summary; dynamic-vs-zero left
+  margin; two pre-existing minors). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -975,7 +978,8 @@ implemented until the lead agrees.
      A_DIM; all rows — border cells attr 0; existing tests adapted,
      none weakened.
 - Safety: display only; simulated; lead live-checks after push.
-- Status: **pushed** (2027-01-01), awaiting the lead's live check.
+- Status: **live-confirmed** (lead, 2027-01-01, via the
+  "prepare disks section done for now" declaration).
 - Implementation notes: ui.py curses `_draw` blocked branch now draws
   the row structure (borders + padding) in the normal attribute and
   overlays `A_DIM` on only the item text cells, using the same

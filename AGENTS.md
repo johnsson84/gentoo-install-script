@@ -120,3 +120,15 @@ step the lead defines becomes a **Round** in `SPEC.md`.
 
 Rules may change or be added, but only by the lead. The manager records every
 change here, dated, and tells the lead what changed.
+
+- (2027-01-01) Added §8 (UI render tests), lead-approved.
+
+## 8. UI render tests (added by lead, 2027-01-01)
+
+- Every screen that renders long free text must have at least one
+  real-backend (FakeStdscr) render test in the test suite. Mocked UI
+  fakes that only record arguments cannot catch rendering-geometry
+  bugs (the empty omission-notice incident, tasks 11/12: a flat info
+  line wider than the terminal was silently dropped by the curses
+  backend while every test for that screen mocked the backend at
+  argument level).
