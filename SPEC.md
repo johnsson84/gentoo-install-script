@@ -1211,20 +1211,40 @@ implemented until the lead agrees.
 
 - Status: **discussion** — lead posted his write-up; manager proposal
   + questions sent; round only opens on the lead's go-ahead.
-- Lead decisions so far (2027-01-01, his write-up):
+- Lead decisions (2027-01-01, write-up + answers):
   - OpenRC default; systemd install = manual or don't use the script
     (systemd stage files out of scope — record as deferred).
   - Multilib (plain amd64 stage = the multilib one; nomultilib is a
-    separate variant, out of scope).
-  - Time sync automated (chronyd -q or other method), replacing the
-    manual `date` verification.
+    separate variant, out of scope). Lead confirmed (answer 7).
   - Stage-file verification (gpg/DIGESTS/sha256) SKIPPED (lead;
-    manual option remains) — deliberate handbook deviation, record.
-  - make.conf starter values: COMMON_FLAGS="-march=native -O2 -pipe",
-    RUSTFLAGS="${RUSTFLAGS} -C target-cpu=native", MAKEOPTS per the
-    lead's RAM/thread rule (exact -l rule still being clarified).
+    manual option remains) — deliberate handbook deviation. Confirmed
+    (answer 7).
+  - Time sync: `chronyd -q` (handbook method). Lead assumes chronyd
+    is on the minimal image; he will test live — if it works it works;
+    if chronyd is missing, a fallback (built-in Python SNTP → date -s)
+    would be discussed as a fix task. (Answer 3.)
+  - Default stage variant: **desktop-openrc** (answer 4).
+  - MAKEOPTS rule FINAL (answer 1): -j == -l always. Value = T-1 when
+    RAM can max all threads (R >= 2*T, i.e. floor(R/2) >= T), else
+    floor(R/2) (2 GiB per job, handbook rule). Examples: 8 threads /
+    16 GB -> -j7 -l7; 32 threads / 12 GB -> -j6 -l6.
+  - Extraction: separate user-chosen item after download; post-download
+    items: "Extract stage file" / "Delete stage file and download a
+    new" (re-initiate the download) / shell escape / back (answer 5;
+    manager agrees — fits the established pattern and covers wrong
+    variant/mirror).
+  - make.conf: **edit in place, never overwrite** (answer 6): ensure
+    COMMON_FLAGS contains -march=native (edit the existing line if it
+    exists but misses it; add the line if absent); ensure MAKEOPTS is
+    the computed value; add RUSTFLAGS (lead's exact string) and MAKEOPTS
+    lines when entirely absent.
   - Navigation: start window, one or more setup windows, result window
     with View log; standard defaults (back/shell-escape) apply.
+  - Download/mirror approach: **IN DISCUSSION** — lead leans to the
+    links-manual path for robustness against website changes (answer 2,
+    "we discuss this more"); manager proposed offering BOTH paths (auto
+    via the stable autobuilds pointer files + links-manual safety net,
+    matching the disks step's default+manual pattern); awaiting lead.
 - Manager research (verified 2027-01-01):
   - Handbook chapter structure matches the lead's four actions;
     make.conf ("Configuring compile options") IS part of this chapter.
