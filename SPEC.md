@@ -1143,6 +1143,14 @@ implemented until the lead agrees.
 
 ## Lessons learned
 
+- (2027-01-01) Mocked UI fakes cannot catch rendering-geometry bugs:
+  the task 11 omission notice rendered EMPTY in curses because the
+  pre-existing `CursesUI._draw` flat-info path drops lines wider than
+  the terminal (negative x, silently skipped by `_addstr`'s guard),
+  while every test for that screen mocked the backend at argument
+  level (FakeDisksUI records, never renders). Lesson: any screen that
+  shows long free text needs at least one real-backend (FakeStdscr)
+  render test; task 12 added exactly that for the notice.
 - (2027-01-01) During task 11 the reviewer worker ran `git stash pop -q`
   / `git stash list`, tripping LM Studio's auto-review warning. The lead
   reviewed it and decided (option 2): stash-type git operations count as
