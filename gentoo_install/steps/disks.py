@@ -772,6 +772,17 @@ class DisksStep(Step):
                          log_path=base.log_path, dry_run=ctx.dry_run,
                          summary=summary)
 
+    def _log_marker(self, ctx: StepContext, message: str) -> None:
+        """Append a phase-boundary marker to this step's single log.
+
+        Round 4 task 5: markers make the phase split visible in the
+        step log (``View log``). They go through the same
+        :func:`runner.log_message` plumbing as every other record, so
+        they land in the one ``disks-<timestamp>.log`` of the step.
+        """
+        runner.log_message(message, log_path=self._log_path(ctx),
+                           dry_run=ctx.dry_run, command=[self.id])
+
     def _record_state(self, ctx: StepContext, data: dict) -> None:
         if ctx.state is not None:
             ctx.state.data["disks"] = data
@@ -1144,7 +1155,9 @@ class DisksStep(Step):
         partitions, swap, ``luksFormat`` only, unencrypted ``mkfs``)
         then runs, after which ``partitioned: true`` is recorded and
         the intermediate Mount now / Back to partitioning / Shell
-        escape / Quit menu is shown. Phase 2 (``luksOpen``, encrypted
+        escape / Quit menu is shown. Phase boundary marker lines are
+        appended to the step log when phase 1 completes and when
+        phase 2 starts. Phase 2 (``luksOpen``, encrypted
         ``mkfs``, then mkdir/mounts) runs only on "Mount now";
         ``executed: true`` is recorded only after phase 2 (including
         mount verification) succeeds. "Back to partitioning" returns
@@ -1176,6 +1189,11 @@ class DisksStep(Step):
         failure = self._run_phase1(ctx, disk, phase1)
         if failure is not None:
             return failure
+        # Phase boundary (task 5): recorded as soon as phase 1 has
+        # succeeded, before the intermediate menu is shown.
+        self._log_marker(
+            ctx, f"=== phase boundary: phase 1 complete for "
+                 f"/dev/{disk.name} ===")
         self._record_state(ctx, {
             "manual": False, "disk": disk.name,
             "layout": layout_to_dict(disk, layout),
@@ -1204,6 +1222,9 @@ class DisksStep(Step):
                         "but phase 2 (unlock, encrypted filesystems "
                         "and mounts) did not run and executed was not "
                         "recorded.")
+        # Phase boundary (task 5): the user chose "Mount now", so
+        # phase 2 is about to start; recorded before its first command.
+        self._log_marker(ctx, "=== phase boundary: phase 2 starting ===")
         failure = self._run_phase2(ctx, phase2)
         if failure is not None:
             return failure

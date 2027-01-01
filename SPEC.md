@@ -26,9 +26,11 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** task 5 → task 6 → task 7 (each: coder → reviewer
-  → manager final check → commit/push dev → lead live check).
-  After that "The stage file" (Round 5). **Reminders:** if encryption was used,
+- **Next step:** task 5 **pushed** (2027-01-01, awaiting live
+  check); task 6 (navigation model) starting now, then task 7
+  (visual pass). Each: coder → reviewer → manager final check →
+  commit/push dev → lead live check. After that "The stage file"
+  (Round 5). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -731,8 +733,8 @@ implemented until the lead agrees.
 
 ### Round 4 — task 5: phase-boundary log markers
 
-- Status: **finalised** (2027-01-01) — approved by the lead
-  ("we test 'a'"). Fresh max-3 loop.
+- Status: **pushed** (2027-01-01), awaiting the lead's live check.
+  Approved by the lead ("we test 'a'"). Fresh max-3 loop.
 - Decision (lead, 2027-01-01): explicit phase-boundary markers go
   into the step log.
 - Tasks:
@@ -748,6 +750,13 @@ implemented until the lead agrees.
      phase 2 commands; back/quit paths write no false markers; the
      whole step still shares the one step log.
 - Safety: simulated only; lead live-checks after the push.
+- Implementation notes: `disks.py` gains a small `_log_marker`
+  helper (same log_path/dry_run plumbing as `_result`); markers are
+  written after phase 1 success and when phase 2 starts. 249 tests
+  (+6).
+- Review verdict: **PASS** (2027-01-01, first attempt, no findings).
+- Manager final check: **passed** (2027-01-01) — 249 tests OK;
+  docs untouched by workers; artifacts cleaned; nothing destructive.
 
 ### Round 4 — task 6: navigation model (start / setup / finish)
 

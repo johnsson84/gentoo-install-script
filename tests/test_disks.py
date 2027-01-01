@@ -1430,6 +1430,132 @@ class TestExecution(unittest.TestCase):
                                      for line in ui.menus_seen[0][2]))
 
 
+class TestPhaseBoundaryMarkers(unittest.TestCase):
+    """Round 4 task 5: phase-boundary markers go into the step log.
+
+    Fully mocked like :class:`TestExecution`: no real command is ever
+    spawned. ``runner.log_message`` is wrapped (not replaced) so the
+    markers are still written to a real step log file in the temp dir,
+    while a ``("logmsg", message)`` event is recorded in
+    ``fake.events`` to assert ordering against run/capture events.
+    """
+
+    MARKER_P1 = "=== phase boundary: phase 1 complete for /dev/sda ==="
+    MARKER_P2 = "=== phase boundary: phase 2 starting ==="
+
+    def _step(self):
+        return DisksStep(
+            disk_fetcher=lambda ctx: [make_disk()],
+            meminfo_reader=lambda: MEMINFO_16G,
+            swaps_reader=lambda: "")
+
+    def _expected_plan(self):
+        disk = make_disk()
+        return build_plan(disk, default_layout(disk, parse_meminfo_kib(MEMINFO_16G)))
+
+    def _run(self, ui, *, fake=None, state=None):
+        fake = fake if fake is not None else FakeDisksRunner()
+        real_log_message = runner.log_message
+        marker_log_paths = []
+
+        def recording_log_message(message, **kwargs):
+            fake.events.append(("logmsg", message))
+            marker_log_paths.append(Path(kwargs["log_path"]))
+            return real_log_message(message, **kwargs)
+
+        # Run inline so the temp log files can be inspected before the
+        # temp dir is deleted on return.
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command), \
+                unittest.mock.patch.object(runner, "log_message", recording_log_message), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = self._step().run(
+                make_ctx(tmp, ui, state=state if state is not None else State()))
+            log_files = sorted(Path(tmp).glob("*.log"))
+            log_texts = {p.name: p.read_text(encoding="utf-8") for p in log_files}
+        return result, fake, log_files, log_texts, marker_log_paths
+
+    def test_phase1_complete_marker_after_last_phase1_command(self):
+        # drive -> Finalize -> Yes -> Mount now.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        result, fake, _logs, _texts, _paths = self._run(ui)
+        self.assertEqual(result.returncode, 0)
+        phase1, phase2 = split_plan(self._expected_plan())
+        self.assertIn(("logmsg", self.MARKER_P1), fake.events)
+        idx = fake.events.index(("logmsg", self.MARKER_P1))
+        runs_before = [cmd for kind, cmd in fake.events[:idx] if kind == "run"]
+        runs_after = [cmd for kind, cmd in fake.events[idx:] if kind == "run"]
+        # The marker comes after every phase 1 command (pre-flight runs
+        # nothing on a clean system) and before any phase 2 command.
+        self.assertEqual(runs_before, phase1)
+        self.assertEqual(runs_after, phase2)
+
+    def test_mount_now_writes_phase2_marker_before_phase2_commands(self):
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        result, fake, _logs, _texts, _paths = self._run(ui)
+        self.assertEqual(result.returncode, 0)
+        _phase1, phase2 = split_plan(self._expected_plan())
+        self.assertIn(("logmsg", self.MARKER_P2), fake.events)
+        idx1 = fake.events.index(("logmsg", self.MARKER_P1))
+        idx2 = fake.events.index(("logmsg", self.MARKER_P2))
+        self.assertLess(idx1, idx2)
+        # No command runs between the two markers (only the menu in
+        # between), and the phase-2 marker precedes every phase 2
+        # command.
+        self.assertNotIn("run", [kind for kind, _ in fake.events[idx1 + 1:idx2]])
+        runs_after = [cmd for kind, cmd in fake.events[idx2:] if kind == "run"]
+        self.assertEqual(runs_after, phase2)
+
+    def test_back_path_writes_no_phase2_marker(self):
+        # Finalize -> Yes -> Back to partitioning (1) -> editor Exit (9).
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(1), SEL(9)])
+        result, fake, _logs, _texts, _paths = self._run(ui)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(("logmsg", self.MARKER_P1), fake.events)
+        self.assertNotIn(("logmsg", self.MARKER_P2), fake.events)
+        _phase1, phase2 = split_plan(self._expected_plan())
+        self.assertFalse(any(cmd in phase2 for cmd in fake.run_calls))
+
+    def test_quit_path_writes_no_phase2_marker(self):
+        # Finalize -> Yes -> intermediate menu: Quit (3).
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(3)])
+        result, fake, _logs, _texts, _paths = self._run(ui)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(("logmsg", self.MARKER_P1), fake.events)
+        self.assertNotIn(("logmsg", self.MARKER_P2), fake.events)
+        _phase1, phase2 = split_plan(self._expected_plan())
+        self.assertFalse(any(cmd in phase2 for cmd in fake.run_calls))
+
+    def test_phase1_failure_writes_no_markers(self):
+        # A phase 1 failure must not produce a "phase 1 complete"
+        # marker, and of course never a phase 2 one.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0)])
+        result, fake, _logs, _texts, _paths = self._run(
+            ui, fake=FakeDisksRunner(
+                run_rc={("wipefs", "-a", "/dev/sda"): 2}))
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn(("logmsg", self.MARKER_P1), fake.events)
+        self.assertNotIn(("logmsg", self.MARKER_P2), fake.events)
+
+    def test_markers_share_the_one_step_log_file(self):
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        result, fake, log_files, log_texts, marker_paths = self._run(ui)
+        self.assertEqual(result.returncode, 0)
+        # Exactly one step log file for the whole run...
+        self.assertEqual(len(log_files), 1)
+        step_log = log_files[0]
+        self.assertEqual(result.log_path, step_log)
+        # ...and every runner call, marker write and result record
+        # targets that same file.
+        self.assertEqual(set(fake.log_paths) | set(marker_paths), {step_log})
+        text = log_texts[step_log.name]
+        self.assertIn(self.MARKER_P1 + "\n", text)
+        self.assertIn(self.MARKER_P2 + "\n", text)
+        # In-file order: phase 1 marker before phase 2 marker.
+        self.assertLess(text.index(self.MARKER_P1), text.index(self.MARKER_P2))
+
+
 class TestManualPath(unittest.TestCase):
     def _step(self):
         return DisksStep(disk_fetcher=lambda ctx: [make_disk()],
