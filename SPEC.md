@@ -59,11 +59,9 @@ A new manager session should be able to pick up from this file alone.
   **LIVE-CONFIRMED by the lead (2027-01-01): all four check items
   work** (default xfs → no notice; each one-side-btrfs layout →
   notice; Back pre-selected; both-btrfs → subvolumes, no notice).
-- **Next step:** Round 5 ("The stage file") — the lead posted his
-  chapter write-up (2027-01-01); manager checked it against the
-  handbook and the real mirror structure and sent a workflow proposal
-  with 7 open questions; **awaiting the lead's answers before drafting
-  the round.** See the Round 5 draft record below.
+- **Next step:** Round 5 ("The stage file") — **design AGREED in
+  discussion (2027-01-01); awaiting the lead's explicit go-ahead to
+  start the coder.** See the Round 5 record below.
 - ~~WAIT for the lead's reply about the next chapter — he is reading the
   handbook and will write what he thinks should happen; the manager
   checks it and gives his take, then waits for a go-ahead before
@@ -1086,6 +1084,12 @@ implemented until the lead agrees.
 
 ## Deferred features — do NOT implement unless the lead asks
 
+- **systemd stage files** (lead, 2027-01-01, Round 5): out of scope —
+  OpenRC only; a systemd install is manual or the user does not use the
+  script. (current-stage3-amd64-systemd/ etc. exist on mirrors.)
+- **nomultilib / hardened stage variants** (lead, 2027-01-01,
+  Round 5): out of scope — the plain amd64 openrc stages are the
+  multilib ones the lead wants.
 - **MBR / legacy-BIOS partitioning** (lead, 2027-01-01, disks audit):
   out of scope — GPT only. Handbook chapter 4 not implemented.
 - **BIOS boot partition** (lead, 2027-01-01, disks audit): out of
@@ -1207,10 +1211,45 @@ implemented until the lead agrees.
   btrfs). Separate /tmp partition: **not offered** (lead confirmed).
   Implemented as task 11 below.
 
-### Round 5 — The stage file (PROPOSED — in discussion, 2027-01-01)
+### Round 5 — The stage file (AGREED — awaiting lead go-ahead, 2027-01-01)
 
-- Status: **discussion** — lead posted his write-up; manager proposal
-  + questions sent; round only opens on the lead's go-ahead.
+- Status: **agreed in discussion** — all design points settled; the
+  coder starts only on the lead's explicit go-ahead.
+- Final agreed design:
+  - Step entry (Run): verify /mnt/gentoo is mounted (read-only
+    check); time sync via `chronyd -q` (lead tests live; fallback
+    discussed only if chronyd missing); show before/after date, log.
+  - Setup window A (stage file & mirror): stage variant toggle
+    (desktop-openrc DEFAULT ↔ openrc), mirror cycle through THREE
+    defined mirrors — Sweden/Europe `https://ftp.lysator.liu.se/
+    gentoo/` (DEFAULT, lead's), USA `https://gentoo.osuosl.org/`
+    (OSU OSL), Asia `https://mirrors.aliyun.com/gentoo/` (Alibaba)
+    — all three verified 2027-01-01 to serve identical pointer files
+    (latest-stage3-amd64-openrc.txt / -desktop-openrc.txt; current
+    file 20261231T001550Z, openrc 277937180 bytes ≈ 265 MiB,
+    desktop 910851796 bytes ≈ 869 MiB); info section shows the
+    discovered filename + size; items: "Download stage file" (auto:
+    fetch pointer file, parse, wget → curl → Python urllib fallback,
+    save to /mnt/gentoo), "Do it manually (links)" (boxed instructions
+    first: pick mirror → releases/amd64/autobuilds/ → variant dir →
+    press d → q; links launched FROM /mnt/gentoo; after exit verify:
+    0 files → back with message, 1 → proceed, several → show and
+    return to window A), shell escape, back.
+  - Post-download window: "Extract stage file" (exact handbook tar
+    command, streamed) / "Delete stage file and download a new"
+    (removes the file, returns to window A) / shell escape / back.
+  - Setup window B (make.conf): edit /mnt/gentoo/etc/portage/make.conf
+    IN PLACE, never overwrite: COMMON_FLAGS gets -march=native
+    (insert into an existing active line if present, else append);
+    MAKEOPTS set to the computed value; RUSTFLAGS (lead's exact
+    string) + MAKEOPTS lines appended when absent or only
+    commented-out. Window shows the computed values first.
+  - Finish screen: standard (View log, Continue, ...); step completion
+    unlocks "Installing base system".
+  - State: stage choices recorded for resume; one log per step;
+    dry-run executes nothing; systemd-filename warning (out-of-scope
+    stage detected → warn, continue) recorded under the lead's blanket
+    approval — veto available.
 - Lead decisions (2027-01-01, write-up + answers):
   - OpenRC default; systemd install = manual or don't use the script
     (systemd stage files out of scope — record as deferred).
@@ -1240,11 +1279,12 @@ implemented until the lead agrees.
     lines when entirely absent.
   - Navigation: start window, one or more setup windows, result window
     with View log; standard defaults (back/shell-escape) apply.
-  - Download/mirror approach: **IN DISCUSSION** — lead leans to the
-    links-manual path for robustness against website changes (answer 2,
-    "we discuss this more"); manager proposed offering BOTH paths (auto
-    via the stable autobuilds pointer files + links-manual safety net,
-    matching the disks step's default+manual pattern); awaiting lead.
+  - Download/mirror approach SETTLED (lead, 2027-01-01): BOTH paths —
+    auto via the stable autobuilds pointer files (three defined
+    mirrors: Sweden default, USA, Asia) + links-manual safety net
+    (lead: "Your suggestion is good with both options"; three-mirror
+    idea his, manager agreed it is worth it). No custom-URL option —
+    three mirrors + the manual links path cover everything.
 - Manager research (verified 2027-01-01):
   - Handbook chapter structure matches the lead's four actions;
     make.conf ("Configuring compile options") IS part of this chapter.
