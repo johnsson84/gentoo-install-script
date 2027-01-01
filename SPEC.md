@@ -31,13 +31,15 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Live check of task 13 (lead, 2027-01-01, partial):** EOF fix
-  CONFIRMED (screenshot: `--plain < /dev/null` prints "Input ended
-  (EOF): leaving the installer." and exits immediately — no spin).
-  Back-to-partitioning summary: lead "not sure but didnt notice
-  anything special" — manager asked for an explicit confirmation
-  (unencrypted layout → Finalize → Back to partitioning → summary has
-  no LUKS wording). NEW FINDING: the btrfs subvolume-omission notice
+- **Live check of tasks 13 & 14 (lead, 2027-01-01): BOTH
+  LIVE-CONFIRMED.** Task 13: EOF fix confirmed (screenshot:
+  `--plain < /dev/null` prints "Input ended (EOF): leaving the
+  installer." and exits immediately — no spin); Back-to-partitioning
+  path live-tested (four screenshots: editor → confirmation →
+  intermediate menu with adaptive no-LUKS text → editor); the
+  manager finding that the summary text is never shown to the user
+  was decided by the lead as **option (a): leave internal-only**
+  (2027-01-01). NEW FINDING (lead): the btrfs subvolume-omission notice
   appears even when the layout uses no btrfs at all (e.g. default
   xfs root + home off). Root cause: the implemented condition is
   `not both_btrfs(layout)` — the literal "notice if not both are
@@ -54,14 +56,11 @@ A new manager session should be able to pick up from this file alone.
   reading (see task 11 record). Implemented as Round 4 task 14
   (2027-01-01): `one_side_btrfs()` helper; review PASS + 1 fix
   attempt (restored lost Back-pre-selection assertions); 317 tests;
-  pushed, awaiting the lead's live check.
-- **Next step:** task 14 PUSHED, awaiting the lead's live check
-  (default xfs layout → no notice; one-side-btrfs layouts → notice;
-  Back pre-selected; both-btrfs → subvolumes, no notice). Open
-  suggestion awaiting lead decision: whether to surface/log the
-  Back-to-partitioning result summary (never shown to the user).
-  After task 14 is live-confirmed and the suggestion is decided:
-  WAIT for the lead's reply about the next chapter — he is reading the
+  **LIVE-CONFIRMED by the lead (2027-01-01): all four check items
+  work** (default xfs → no notice; each one-side-btrfs layout →
+  notice; Back pre-selected; both-btrfs → subvolumes, no notice).
+- **Next step:** WAIT for the lead's reply about the next chapter —
+  he is reading the
   handbook and will write what he thinks should happen; the manager
   checks it and gives his take, then waits for a go-ahead before
   opening Round 5 ("The stage file"). Do NOT start Round 5 work
@@ -69,9 +68,11 @@ A new manager session should be able to pick up from this file alone.
   text + EOF spin approved (task 13); left-margin closed as matches
   intent; unknown-action fallback on hold (lead: keep for now —
   manager clarified it is unrelated to placeholder steps; lead may
-  revisit); NEW (2027-01-01): the Back-to-partitioning result
-  summary is never shown to the user (intercepted in the editor
-  loop) — lead decides whether to surface it or log it (see Open
+  revisit); RESOLVED (lead, 2027-01-01, option (a)): the
+  Back-to-partitioning result summary stays internal-only (it is
+  intercepted in the editor loop and never shown; the adaptive text
+  lives in the intermediate menu, which IS shown) — closed, no
+  change (see Open
   suggestions). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
@@ -1075,7 +1076,9 @@ implemented until the lead agrees.
   but not the summary. The fix is correct and unit-tested, but it
   has no live-visible effect. Options: (a) leave as internal-only;
   (b) log the summary into the step log (visible via View log);
-  (c) surface it on the editor after returning. Lead decides.
+  (c) surface it on the editor after returning. **RESOLVED (lead,
+  2027-01-01): option (a) — leave internal-only; closed, no
+  change.**
 
 ## Deferred features — do NOT implement unless the lead asks
 
@@ -1203,8 +1206,10 @@ implemented until the lead agrees.
 ### Round 4 — task 13: adaptive Back-to-partitioning summary +
 ### plain-backend EOF abort
 
-- Status: **pushed** (2027-01-01) — awaiting the lead's live check.
-  Lead go-ahead given for both fixes ("1. yes do this." / "I guess we
+- Status: **live-confirmed** (lead, 2027-01-01): EOF fix confirmed
+  by screenshot; Back-to-partitioning path live-tested; summary text
+  stays internal-only per the lead's option (a) decision. Lead
+  go-ahead given for both fixes ("1. yes do this." / "I guess we
   could do what you propose"). Fresh max-3 loop.
 - Lead decisions (2027-01-01):
   1. **Back-to-partitioning result summary** must adapt to the
@@ -1266,7 +1271,9 @@ implemented until the lead agrees.
 
 ### Round 4 — task 14: btrfs notice condition (one-side-btrfs only)
 
-- Status: **pushed** (2027-01-01) — awaiting the lead's live check.
+- Status: **live-confirmed** (lead, 2027-01-01): all four check
+  items work (default xfs → no notice; each one-side-btrfs layout →
+  notice; Back pre-selected; both-btrfs → subvolumes, no notice).
   Lead go-ahead given: "you can proceed with the notice fix".
   Fresh max-3 loop. Used 1 main + 1 fix attempt.
 - Lead decision (2027-01-01): the subvolume-omission notice shows
