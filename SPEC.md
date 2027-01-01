@@ -26,11 +26,13 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** tasks 5, 6 and 7 all **pushed** (2027-01-01),
-  awaiting the lead's live checks. After confirmation: "The stage
-  file" (Round 5). Open suggestions recorded below (LUKS text in
-  the Back-to-partitioning result summary; dynamic-vs-zero left
-  margin; two pre-existing minors). **Reminders:** if encryption was used,
+- **Next step:** tasks 5–7 **pushed** and live-checked by the lead
+  (menus/options good; LUKS fix verified). Task 8 (Finalize
+  confirmation screen structure) finalised in SPEC, coder starting.
+  After task 8's live check: "The stage file" (Round 5). Open
+  suggestions recorded below (LUKS text in the Back-to-partitioning
+  result summary; dynamic-vs-zero left margin; two pre-existing
+  minors). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -868,6 +870,35 @@ implemented until the lead agrees.
   recorded under Open suggestions.
 - Manager final check: **passed** (2027-01-01) — 282 tests OK;
   docs untouched by workers; artifacts cleaned; nothing destructive.
+- Live check (lead, 2027-01-01): menus and per-screen options good;
+  the LUKS fix verified (no-encryption run shows no LUKS text on the
+  intermediate screen). Finding: the Finalize confirmation screen
+  looks messy next to the intermediate screen — handled by task 8.
+
+### Round 4 — task 8: Finalize confirmation screen structure
+
+- Status: **finalised** (2027-01-01) — approved by the lead after
+  discussion (his points 1–4). Fresh max-3 loop.
+- Lead decisions (2027-01-01):
+  - The Finalize confirmation screen gets the same structured
+    treatment as the intermediate screen: left-aligned sections with
+    `--------` separators; the Yes/No menu box moves BELOW the
+    sections (consistency with the intermediate screen).
+  - The phase 1 command list header adapts to the layout: no
+    "LUKS format" in the header when encryption is off (hardcoded
+    text at disks.py ~1583 today).
+  - The summary line "Commands: N" shows only what this screen
+    commits to — the **phase 1 count** (e.g. 16), matching the list
+    below it — not the whole plan count (phase 1 + phase 2).
+- Tasks:
+  1. disks.py Finalize confirmation: render via `info_sections`
+     (layout summary section, phase 1 commands section), menu box
+     below; header adapts to encryption; "Commands:" counts phase 1
+     only.
+  2. Tests: section order/separators on the confirmation screen,
+     header text encrypted vs plain, Commands count = phase 1 count,
+     box below sections; existing tests updated, none weakened.
+- Safety: display only; simulated; lead live-checks after push.
 
 ---
 
