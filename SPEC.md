@@ -26,12 +26,12 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** tasks 5–9 **pushed** and live-checked; task 10
-  (menu row sides always white) **pushed**, awaiting the lead's live
-  check. After confirmation: "The stage file" (Round 5). Open
-  suggestions recorded below (LUKS text in the Back-to-partitioning
-  result summary; dynamic-vs-zero left margin; two pre-existing
-  minors). **Reminders:** if encryption was used,
+- **Next step:** tasks 5–10 **pushed** (5–9 live-checked good;
+  task 10 awaiting live check). Task 11 (btrfs subvolumes + omission
+  notice) finalised in SPEC, coder starting. After task 11's live
+  check: "The stage file" (Round 5). Open suggestions recorded below
+  (LUKS text in the Back-to-partitioning result summary;
+  dynamic-vs-zero left margin; two pre-existing minors). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -1031,11 +1031,43 @@ implemented until the lead agrees.
   scope (only needed for GPT disk + legacy BIOS firmware).
 - **Extra filesystem choices (f2fs, ntfs)** (lead, 2027-01-01,
   disks audit): none — vfat/ext4/xfs/btrfs only.
+- **Separate /tmp partition** (lead, 2027-01-01, disks audit):
+  not offered; manual path covers anyone who wants it. A tmpfs /tmp
+  would be an fstab/systemd choice in a later round, not a layout one.
 - **Wi-Fi option for "Configure the network"** (lead, 2026-12-31):
   Round 3 assumes an ethernet cable. A Wi-Fi option (e.g. via `nmtui`)
   comes later.
 - **Swap file when swap partition is disabled** (lead, 2026-12-31):
   may be offered later in "Finalizing". On hold until then.
+
+### Round 4 — task 11: btrfs subvolumes + omission notice
+
+- Status: **finalised** (2027-01-01) — approved by the lead
+  ("We go with A… So you can proceed with this."). Fresh max-3 loop.
+- Lead decisions (2027-01-01):
+  - **Both root and home btrfs:** the installer creates subvolumes
+    `@` (root) and `@home` (home) and proceeds as now.
+  - **Not both btrfs (lead's literal condition: "notice if not both
+    are choosen for btrfs"):** no subvolumes; plain btrfs filesystem
+    on any btrfs side; at Finalize a **notice window** appears right
+    before the plan-and-commands confirmation, telling the user that
+    subvolume/snapshot support is being left out. Notice has
+    Continue/Back (Back returns to the layout editor).
+  - Subvolume commands must appear in the phase 2 command list in
+    the both-btrfs case (mount root → create `@` → remount
+    `subvol=@`; mount home → create `@home` → remount
+    `subvol=@home`), encrypted variant after luksOpen+mkfs.
+  - Separate /tmp: not offered (see Deferred features).
+- Tasks:
+  1. disks.py: notice window at Finalize when not both btrfs;
+     subvolume flow in phase 2 when both btrfs; command lists show
+     the subvolume commands.
+  2. Tests: notice presence/absence per layout; subvolume command
+     order (plain + encrypted); no subvolume commands otherwise;
+     existing tests adapted, none weakened.
+- Safety: plan/display only for workers; mount/umount/mkfs remain
+  lead-live-tested. **Reminder for the fstab round:** subvol= entries
+  needed in /etc/fstab when subvolumes exist.
 
 ### Round 4 — closing audit of "Preparing the disks" (2027-01-01)
 
@@ -1049,9 +1081,13 @@ implemented until the lead agrees.
 - Lead decisions (2027-01-01): GPT only (no MBR/legacy, no BIOS boot
   partition); no extra filesystems; fstab/crypttab/initramfs belong
   to later rounds.
-- **Pending lead decision:** btrfs subvolumes (manager recommends
-  simple `@` + `@home` — see Open suggestions) and a separate /tmp
-  partition (manager recommends: not needed).
+- Lead decisions (2027-01-01, follow-up): btrfs subvolumes follow
+  option **(A)** — created only when BOTH root and home are btrfs
+  (`@` for root, `@home` for home); otherwise a notice window at
+  Finalize warns that subvolume/snapshot support is left out
+  (lead's literal condition: notice when both are not chosen for
+  btrfs). Separate /tmp partition: **not offered** (lead confirmed).
+  Implemented as task 11 below.
 
 ## Lessons learned
 
