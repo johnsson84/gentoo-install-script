@@ -1104,6 +1104,13 @@ implemented until the lead agrees.
 
 ## Lessons learned
 
+- (2027-01-01) During task 11 the reviewer worker ran `git stash pop -q`
+  / `git stash list`, tripping LM Studio's auto-review warning. The lead
+  reviewed it and decided (option 2): stash-type git operations count as
+  harmless inspection — **AGENTS.md §3 unchanged**; workers remain barred
+  from commit/push/checkout/branch operations. No harm occurred (no stash
+  entry existed; tree verified intact).
+
 - (2026-12-31) The `gentoo-update` project's `SPEC-example.md` (read and
   deleted) showed a useful pattern — dated lead decisions kept verbatim,
   superseded decisions struck through, implementation notes after decisions,
