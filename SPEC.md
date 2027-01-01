@@ -26,11 +26,10 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** task 5 **pushed** (2027-01-01, awaiting live
-  check); task 6 (navigation model) starting now, then task 7
-  (visual pass). Each: coder → reviewer → manager final check →
-  commit/push dev → lead live check. After that "The stage file"
-  (Round 5). **Reminders:** if encryption was used,
+- **Next step:** tasks 5 and 6 **pushed** (2027-01-01, awaiting
+  live checks); task 7 (visual pass) starting now. Each: coder →
+  reviewer → manager final check → commit/push dev → lead live
+  check. After that "The stage file" (Round 5). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -760,9 +759,10 @@ implemented until the lead agrees.
 
 ### Round 4 — task 6: navigation model (start / setup / finish)
 
-- Status: **finalised** (2027-01-01) — approved by the lead
-  ("you can start the next task"). Fresh max-3 loop. Do after
-  task 5 (task 7 does the visual pass after this one).
+- Status: **pushed** (2027-01-01), awaiting the lead's live check.
+  Approved by the lead ("you can start the next task"). Fresh
+  max-3 loop. Done after task 5 (task 7 does the visual pass
+  after this one).
 - Design (lead, 2027-01-01):
   - Every step has: a **start screen**, optional **setup screen(s)**,
     and a **finish screen**. Only the last screen of a step is a
@@ -799,6 +799,24 @@ implemented until the lead agrees.
     screen (start, setup, finish), finish screen items, no exit
     path from setup/finish screens.
 - Safety: navigation only; simulated; lead live-checks after push.
+- Implementation notes: wizard owns step start screens; new
+  `StepBack` exception lets a step's first setup screen go back to
+  the start screen without a finish screen (disks drive screen);
+  Exit items removed from result screens, intermediate menu and
+  all-complete screen; quit key ignored on setup/finish screens
+  (menu re-shown); shell escape re-shows the originating screen
+  (Bug 1); drive-screen exit no longer lands on an rc-1 result
+  (Bug 2). 255 tests (+6 `TestNavigationModel`).
+- Review verdict: **PASS** (2027-01-01, first attempt). Minor
+  non-blocking notes: (1) plain-text EOF spin on the finish screen
+  (pre-existing; could treat EOF distinctly later); (2)
+  `_run_step` unknown-action fallback treats as Continue
+  (pre-existing; "restart" would be safer — candidate for a later
+  round); (3) `q` on setup/finish screens re-shows the menu with no
+  hint (task 7 could add a hint line); (4) Retry goes to the step
+  start screen, not a direct re-run (acceptable).
+- Manager final check: **passed** (2027-01-01) — 255 tests OK;
+  docs untouched by workers; artifacts cleaned; nothing destructive.
 - Note: more special middle screens may appear in later rounds; the
   model above is the default rule for them until the lead decides
   otherwise.

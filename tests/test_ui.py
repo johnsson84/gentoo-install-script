@@ -372,12 +372,15 @@ class TestResultHelpers(unittest.TestCase):
         self.assertNotIn("", ui.result_info_lines(RunResult(["x"], 0, None)))
 
     def test_items_map(self):
+        # Round 4 task 6: the result screen is a finish screen -- no
+        # exit-installer option (Exit lives on the overview and the
+        # step start screens only).
         items, actions = ui.result_items(RunResult(["x"], 0, None))
-        self.assertEqual(items, ["Continue", "Back", "Shell escape", "Quit"])
-        self.assertEqual(actions[0], "continue")
+        self.assertEqual(items, ["Continue", "Back", "Shell escape"])
+        self.assertEqual(actions, {0: "continue", 1: "back", 2: "shell"})
         items, actions = ui.result_items(RunResult(["x"], 1, None))
-        self.assertEqual(items, ["Retry", "Back", "Shell escape", "Quit"])
-        self.assertEqual(actions[0], "retry")
+        self.assertEqual(items, ["Retry", "Back", "Shell escape"])
+        self.assertEqual(actions, {0: "retry", 1: "back", 2: "shell"})
         self.assertEqual(items[0], "Retry")
 
     def test_items_include_view_log_only_with_log_path(self):
@@ -386,10 +389,10 @@ class TestResultHelpers(unittest.TestCase):
                 items, actions = ui.result_items(
                     RunResult(["x"], rc, Path("/tmp/x.log")))
                 self.assertEqual(items, [primary, "View log", "Back",
-                                         "Shell escape", "Quit"])
+                                         "Shell escape"])
                 self.assertEqual(actions, {0: "retry" if rc else "continue",
                                            1: "view_log", 2: "back",
-                                           3: "shell", 4: "quit"})
+                                           3: "shell"})
                 items, actions = ui.result_items(RunResult(["x"], rc, None))
                 self.assertNotIn("View log", items)
                 self.assertNotIn("view_log", actions.values())

@@ -5,17 +5,37 @@ objects implementing :meth:`Step.run`; the wizard owns navigation and state
 persistence, steps own their work. State is saved on every navigation change
 and on quit, so killing/restarting the TUI mid-flow resumes at the last step.
 
-Navigation (Round 2): the first screen is the step overview -- the nine
+Navigation (Round 2, reworked by Round 4 task 6 into the
+start/setup/finish model): the first screen is the step overview -- the
 handbook steps in order, each marked ``[completed]`` / ``[current]`` /
 ``[locked]``, then a display-only ``-------`` separator, then Shell escape
-and Exit (plus Reset completely, first visit only, when saved state shows
-an install was started before). A step is selectable when it is already
-completed or at/before the current step; future steps stay locked until
-their predecessors are done, and going forward past the current step is
-only possible by completing it (or by jumping to a step that was already
-done). Going back from a step, exiting, and resetting all require a
-Yes/No confirmation. Redoing an earlier step keeps later steps marked
-completed.
+and Exit installer (plus Reset completely, first visit only, when saved
+state shows an install was started before). A step is selectable when it
+is already completed or at/before the current step; future steps stay
+locked until their predecessors are done, and going forward past the
+current step is only possible by completing it (or by jumping to a step
+that was already done). Going back from a step, exiting, and resetting
+all require a Yes/No confirmation. Redoing an earlier step keeps later
+steps marked completed.
+
+Every step follows the navigation model (Round 4 task 6):
+
+* **Start screen** (owned by the wizard): the step's action (Run),
+  Back to the previous step (with the existing confirmation rule),
+  Shell escape, and Exit installer.
+* **Setup screens** (owned by the step, e.g. the disks editor): Back
+  goes one screen back *within the current step only*; Shell escape;
+  **no** exit-installer option.
+* **Finish screen** (the run result, owned by the wizard): Retry /
+  Continue, View log (when a step log exists), Back to *this step's*
+  start screen, Shell escape; **no** exit-installer option.
+
+Exit installer exists ONLY on the overview and the step start screens.
+Shell escape is available on every screen and always returns to
+exactly the screen the user left. A step signals "Back to the start
+screen" (from its first setup screen) by raising :class:`StepBack`;
+no finish screen is shown then, because the step was not left at its
+last screen.
 """
 
 from __future__ import annotations
@@ -55,6 +75,19 @@ class StepContext:
     ui: object = None
     state: object = None
     step_log: Path | None = None
+
+
+class StepBack(Exception):
+    """A step navigated Back from its first setup screen to its start screen.
+
+    Round 4 task 6 navigation model: setup screens have Back (one
+    screen back within the step) and no exit-installer option. When
+    the user goes Back from the step's *first* setup screen, the step
+    raises this; :meth:`Wizard._run_step` catches it and re-shows the
+    step's start screen without a finish screen -- the step was not
+    left at its last screen. From the start screen the user can then
+    Exit installer or Back to the previous step.
+    """
 
 
 class Step:
@@ -110,7 +143,8 @@ class Wizard:
         A future step stays locked until its predecessors are done, so
         going forward is only possible to a step already done, or by
         completing the preceding steps. This does not depend on
-        ``current_index``: quitting from a result screen before the
+        ``current_index``: returning to a start screen (Retry/Back on
+        a finish screen, or StepBack from a setup screen) before the
         pointer advances must not lock the next step.
         """
         if not 0 <= index < len(self.steps):
@@ -246,7 +280,7 @@ class Wizard:
         items.append(SEPARATOR)
         non_selectable += (len(self.steps),)  # separator: display-only
         items.append("Shell escape")
-        items.append("Exit")
+        items.append("Exit installer")
         if show_reset:
             items.append("Reset completely")
         return items, non_selectable
@@ -298,34 +332,42 @@ class Wizard:
 
     # -- other screens -------------------------------------------------------
 
-    def _finish(self) -> str:
-        """Finish screen. Return 'exit' or 'overview' (back to steps)."""
+    def _finish(self) -> None:
+        """All-steps-complete screen; returns when the user goes back.
+
+        Round 4 task 6: no exit-installer option here -- Exit lives on
+        the overview and the step start screens only. "Back to steps"
+        (or the back key) returns to the overview, from where Exit
+        installer is available.
+        """
         while True:
             outcome = self.ui.show_menu(
                 TITLE_ART, PLAIN_TITLE,
-                ["Back to steps", "Shell escape", "Exit"],
+                ["Back to steps", "Shell escape"],
                 info_lines=[f"All {len(self.steps)} steps complete."],
             )
             if outcome.kind == "select":
                 if outcome.index == 0:
-                    return "overview"
+                    return
                 if outcome.index == 1:
                     self._shell_escape()
                     continue
-                if outcome.index == 2 and self._confirm_exit():
-                    return "exit"
+                # quit key: not an exit path on this screen -- stay.
                 continue
             if outcome.kind == "shell":
                 self._shell_escape()
                 continue
             if outcome.kind == "back":
-                return "overview"  # review navigation, not destructive
-            if outcome.kind == "quit" and self._confirm_exit():
-                return "exit"
-            # Declined exit confirmation (or unknown kind): stay here.
+                return  # review navigation, not destructive
+            # Unknown kind: stay here.
 
     def _step_screen(self, step: Step) -> str:
-        """Show one step's menu.
+        """Show a step's START screen (Round 4 task 6 navigation model).
+
+        Items: the step's action (Run), Shell escape, Back (previous
+        step, with the existing confirmation rule) and Exit installer.
+        The start screen is one of only two places (besides the
+        overview) where the exit-installer option exists.
 
         Return 'run', 'quit', 'back' (moved to the previous step), or
         'overview' (confirmed back from the first step).
@@ -337,7 +379,7 @@ class Wizard:
                       if completed else "Status: [current]")
             outcome = self.ui.show_menu(
                 TITLE_ART, PLAIN_TITLE,
-                [f"Run: {step.title}", "Shell escape", "Back", "Exit"],
+                [f"Run: {step.title}", "Shell escape", "Back", "Exit installer"],
                 info_lines=[self._step_indicator(), step.description, status]
                             if step.description
                             else [self._step_indicator(), status],
@@ -375,37 +417,48 @@ class Wizard:
             # Unknown outcome: stay on this step's menu.
 
     def _run_step(self, step: Step) -> str:
-        """Run a step and show the result screen. Return next action.
+        """Run a step and show its FINISH screen; return the next action.
 
-        Actions: 'next' (advance), 'retry' (same step), 'back' (previous
-        step), 'overview' (confirmed back from the first step), 'quit'.
+        Actions: ``"next"`` (advance to the next step's start screen)
+        or ``"restart"`` (re-show this step's start screen).
+
+        Round 4 task 6 navigation model: the finish (result) screen has
+        no exit-installer option -- ``quit`` is ignored and the screen
+        re-shown. ``Retry`` (failure) and ``Back`` both return to *this
+        step's* start screen; ``Continue`` advances to the next step's
+        start screen (the no-forward-unless-done rule is enforced by
+        the completion marking and the overview's lock rule). A shell
+        escape returns to exactly this screen (Bug 1 fix). A step that
+        raises :class:`StepBack` -- Back from its first setup screen --
+        also returns to the start screen, without a finish screen.
         """
         self._save()  # record intent to resume at this step
         # One log per step run: opened here, shared by every command,
         # verification and message of this run (no per-command files).
         step_log = runner.StepLog(self.log_dir, step.id).open()
-        result = step.run(self._context(step_log))
+        try:
+            result = step.run(self._context(step_log))
+        except StepBack:
+            # Back from the step's first setup screen: start screen,
+            # no finish screen (the step was not left at its last one).
+            return "restart"
         if result.returncode == 0:
             state_module.mark_completed(self.state, step.id)
             self._save()
         while True:
             action = self.ui.show_result(result)
-            if action == "retry":
-                return "retry"
-            if action == "back":
-                if not self._confirm_back(step):
-                    continue  # re-show the result screen
-                if self.retreat():
-                    return "back"
-                return "overview"
+            if action == "continue":
+                return "next"
+            if action in ("retry", "back"):
+                # Finish screen: both go to this step's start screen
+                # (within the step -- no cross-step move, no confirm).
+                return "restart"
             if action == "shell":
                 self._shell_escape()
-                return "retry"  # re-show this step's menu after the shell
+                continue  # Bug 1 fix: back to exactly this screen.
             if action == "quit":
-                if self._confirm_exit():
-                    return "quit"
-                continue
-            return "next"  # "continue"
+                continue  # No exit path on finish screens: ignore.
+            return "next"  # unknown action: treat as Continue
 
     def run(self) -> int:
         first_overview = True
@@ -430,23 +483,16 @@ class Wizard:
                     continue
                 # action == "run"
                 outcome = self._run_step(step)
-                if outcome == "quit":
-                    self._save()
-                    return 0
-                if outcome == "overview":
-                    finished = False
-                    break
-                if outcome in ("retry", "back"):
-                    continue
+                if outcome != "next":
+                    continue  # "restart": re-show this step's start screen
                 finished = not self.advance()  # "next": all done at last step
                 if finished:
                     break
             if not finished:
                 continue  # back to the overview
-            if self._finish() == "exit":
-                self._save()
-                return 0
-            # Finish -> "Back to steps": loop back to the overview.
+            self._finish()
+            # All-steps-complete -> "Back to steps": loop back to the
+            # overview (Exit installer lives there).
 
 
-__all__ = ["SEPARATOR", "Step", "StepContext", "Wizard"]
+__all__ = ["SEPARATOR", "Step", "StepBack", "StepContext", "Wizard"]

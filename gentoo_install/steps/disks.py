@@ -58,7 +58,7 @@ from pathlib import Path
 from .. import runner
 from ..runner import RunResult
 from ..ui import PLAIN_TITLE, TITLE_ART, MenuResult
-from ..wizard import Step, StepContext
+from ..wizard import Step, StepBack, StepContext
 
 LSBLK_CMD: tuple[str, ...] = (
     "lsblk", "-J", "-o", "NAME,SIZE,MODEL,SERIAL,TYPE,FSTYPE,MOUNTPOINT",
@@ -1103,12 +1103,18 @@ class DisksStep(Step):
 
     def _intermediate_menu(self, ctx: StepContext, disk: Disk,
                            phase2: list[list[str]]) -> str:
-        """Menu shown after phase 1: mount / back / shell / quit.
+        """Setup screen shown after phase 1: mount / back / shell.
+
+        Round 4 task 6 navigation model: this is a SETUP screen --
+        "Back to partitioning" goes one screen back within the step
+        (to the layout editor), Shell escape is available, and there
+        is NO exit-installer option (the quit key is ignored and the
+        menu re-shown).
 
         The info lines keep the "Phase 1 complete..." record and list
         the phase 2 commands (``luksOpen`` -> encrypted ``mkfs`` ->
         ``mkdir`` -> mounts), so "Mount now" commits to exactly what
-        is shown. Returns ``"mount"``, ``"back"`` or ``"quit"``.
+        is shown. Returns ``"mount"`` or ``"back"``.
         Shell escapes re-show the menu. Without a UI, proceed to
         mounting (direct ``_execute_plan`` callers in tests).
         """
@@ -1127,7 +1133,7 @@ class DisksStep(Step):
         while True:
             outcome = ctx.ui.show_menu(
                 (), "Mount now?", ["Mount now", "Back to partitioning",
-                                   "Shell escape", "Quit"],
+                                   "Shell escape"],
                 info_lines=info, selected=0)
             if outcome.kind == "select" and outcome.index is not None:
                 if outcome.index == 0:
@@ -1136,14 +1142,14 @@ class DisksStep(Step):
                     return "back"
                 if outcome.index == 2:
                     self._shell_escape(ctx)
-                    continue
-                return "quit"
+                continue
             if outcome.kind == "shell":
                 self._shell_escape(ctx)
                 continue
             if outcome.kind == "back":
                 return "back"
-            return "quit"
+            # quit key: setup screens have no exit path -- re-show.
+            continue
 
     def _execute_plan(self, ctx: StepContext, disk: Disk,
                       layout: DiskLayout, plan: list[list[str]]) -> RunResult:
@@ -1155,7 +1161,7 @@ class DisksStep(Step):
         partitions, swap, ``luksFormat`` only, unencrypted ``mkfs``)
         then runs, after which ``partitioned: true`` is recorded and
         the intermediate Mount now / Back to partitioning / Shell
-        escape / Quit menu is shown. Phase boundary marker lines are
+        escape setup menu is shown. Phase boundary marker lines are
         appended to the step log when phase 1 completes and when
         phase 2 starts. Phase 2 (``luksOpen``, encrypted
         ``mkfs``, then mkdir/mounts) runs only on "Mount now";
@@ -1211,17 +1217,6 @@ class DisksStep(Step):
                          "(unlock, encrypted filesystems and mounts) "
                          "did not run and executed was not recorded; "
                          "LUKS containers stay unformatted."))
-        if choice == "quit":
-            return self._result(
-                ctx, returncode=1,
-                message="gentoo-install disks: phase 1 complete for "
-                        f"/dev/{disk.name}; quit before mounting.",
-                summary="Quit after phase 1: partitioning, swap, "
-                        "LUKS formatting and unencrypted filesystems "
-                        "are done and partitioned: true was recorded, "
-                        "but phase 2 (unlock, encrypted filesystems "
-                        "and mounts) did not run and executed was not "
-                        "recorded.")
         # Phase boundary (task 5): the user chose "Mount now", so
         # phase 2 is about to start; recorded before its first command.
         self._log_marker(ctx, "=== phase boundary: phase 2 starting ===")
@@ -1313,10 +1308,20 @@ class DisksStep(Step):
     def _drive_screen(self, ctx: StepContext, disks: list[Disk],
                       error: str | None,
                       preview_notice: str | None = None) -> RunResult:
+        """Disk chooser: the step's first SETUP screen (Round 4 task 6).
+
+        No exit-installer option: Back (item or ``b`` key) goes one
+        screen back within the step -- and since this is the first
+        setup screen, that is the step's START screen, signalled by
+        raising :class:`~gentoo_install.wizard.StepBack` (no result
+        screen is shown then; this fixes Bug 2, where exiting from
+        here landed on a result screen with exit code 1). The quit
+        key is ignored and the menu re-shown.
+        """
         manual_index = len(disks)
         while True:
             items = [drive_menu_item(d) for d in disks] + [
-                "Do it manually", "Shell escape", "Exit"]
+                "Do it manually", "Shell escape", "Back"]
             info = ["Select a disk to build a layout for (Finalize executes the plan).",
                     "Disks with existing partitions will be wiped by the plan."]
             if preview_notice:
@@ -1334,8 +1339,11 @@ class DisksStep(Step):
                     chosen = disks[outcome.index]
                     if chosen.has_partitions and not self._nonempty_warning(ctx, chosen):
                         continue  # Back: return to the drive screen
-                    return self._layout_editor(ctx, chosen,
-                                               preview_notice=preview_notice)
+                    result = self._layout_editor(ctx, chosen,
+                                                 preview_notice=preview_notice)
+                    if result is None:
+                        continue  # editor Back: drive screen again
+                    return result
                 if outcome.index == manual_index:
                     manual = self._manual_flow(ctx)
                     if manual is not None:
@@ -1345,21 +1353,24 @@ class DisksStep(Step):
                     self._shell_escape(ctx)
                     continue
                 if outcome.index == manual_index + 2:
-                    break
+                    # Back from the first setup screen: the step's
+                    # start screen, without a finish screen.
+                    raise StepBack
                 continue
             if outcome.kind == "shell":
                 self._shell_escape(ctx)
                 continue
-            break  # quit / back: leave without finalizing
-        return self._result(
-            ctx, returncode=1,
-            message="gentoo-install disks: left without finalizing; no plan built.",
-            summary="Left the disks step without finalizing. No disk was "
-                    "changed and no plan was built.")
+            if outcome.kind == "back":
+                raise StepBack  # first setup screen: Back -> start screen
+            # quit key: setup screens have no exit path -- re-show.
+            continue
 
     # -- layout editor ---------------------------------------------------------
 
     def _editor_items(self, disk: Disk, layout: DiskLayout) -> list[str]:
+        # Round 4 task 6: the editor is a setup screen -- the last
+        # item is Back (one screen back within the step: the drive
+        # screen), not an exit-installer option.
         return [
             f"/efi: FAT32, {format_mib(layout.efi.size_mib or 0)}  "
             f"(Enter: size in GiB)",
@@ -1385,7 +1396,7 @@ class DisksStep(Step):
             "Finalize (show plan and execute)",
             "Do it manually",
             "Shell escape",
-            "Exit",
+            "Back",
         ]
 
     def _prompt_size_gib(self, ctx: StepContext, label: str,
@@ -1482,7 +1493,14 @@ class DisksStep(Step):
         return []
 
     def _layout_editor(self, ctx: StepContext, disk: Disk,
-                       preview_notice: str | None = None) -> RunResult:
+                       preview_notice: str | None = None) -> RunResult | None:
+        """Layout editor: a SETUP screen (Round 4 task 6).
+
+        Returns the run result, or ``None`` when the user chose Back
+        (item or ``b`` key): one screen back within the step, to the
+        drive screen. There is no exit-installer option; the quit key
+        is ignored and the menu re-shown.
+        """
         layout = default_layout(disk, self._fetch_mem_total_kib(ctx))
         default_swap_mib = layout.swap.size_mib or FALLBACK_SWAP_MIB
         errors: list[str] = []
@@ -1583,18 +1601,16 @@ class DisksStep(Step):
                 elif outcome.index == 8:
                     self._shell_escape(ctx)
                 elif outcome.index == 9:
-                    break
+                    # Back: drive screen (within the step).
+                    return None
                 continue
             if outcome.kind == "shell":
                 self._shell_escape(ctx)
                 continue
-            break  # quit / back: leave without finalizing
-        return self._result(
-            ctx, returncode=1,
-            message="gentoo-install disks: editor exited without finalizing; "
-                    "no plan built.",
-            summary="Editor exited without finalizing. No disk was changed "
-                    "and no plan was built.")
+            if outcome.kind == "back":
+                return None  # Back: drive screen (within the step)
+            # quit key: setup screens have no exit path -- re-show.
+            continue
 
     # -- entry point -----------------------------------------------------------
 

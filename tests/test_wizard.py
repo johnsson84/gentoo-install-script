@@ -11,7 +11,9 @@ from gentoo_install import runner, state as st  # noqa: E402
 from gentoo_install.runner import RunResult  # noqa: E402
 from gentoo_install.steps import build_default_steps  # noqa: E402
 from gentoo_install.ui import MenuResult  # noqa: E402
-from gentoo_install.wizard import SEPARATOR, Step, StepContext, Wizard  # noqa: E402
+from gentoo_install.wizard import (  # noqa: E402
+    SEPARATOR, Step, StepBack, StepContext, Wizard,
+)
 
 YES = MenuResult("select", 0)
 NO = MenuResult("select", 1)
@@ -177,7 +179,7 @@ class TestOverview(unittest.TestCase):
             items, non_selectable = w._overview_items(show_reset=False)
             self.assertEqual(items, ["[current] Step a", "[locked] Step b",
                                      "[locked] Step c", SEPARATOR,
-                                     "Shell escape", "Exit"])
+                                     "Shell escape", "Exit installer"])
             self.assertEqual(non_selectable, (1, 2, 3))
 
     def test_overview_markers_after_completion(self):
@@ -277,13 +279,17 @@ class TestOverview(unittest.TestCase):
 
 
 class TestWizardFlow(unittest.TestCase):
-    def test_full_flow_two_steps_finish_exit_confirmed(self):
+    def test_full_flow_two_steps_finish_then_overview_exit(self):
+        # Round 4 task 6: the finish screen has no exit option -- the
+        # all-complete screen goes back to the overview, and Exit
+        # installer (confirmed) lives there.
         with tempfile.TemporaryDirectory() as tmp:
             ui = ScriptedUI(
                 menus=[MenuResult("select", 0),  # overview: step a
-                       MenuResult("select", 0),  # a: run
-                       MenuResult("select", 0),  # b: run
-                       MenuResult("select", 2),  # finish: Exit
+                       MenuResult("select", 0),  # a: Run
+                       MenuResult("select", 0),  # b: Run
+                       MenuResult("select", 0),  # all-complete: Back to steps
+                       MenuResult("select", 4),  # overview: Exit installer
                        YES],                      # exit confirmation
                 results=["continue", "continue"],
             )
@@ -297,13 +303,14 @@ class TestWizardFlow(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ui = ScriptedUI(
                 menus=[MenuResult("select", 0),  # overview: a
-                       MenuResult("select", 0),  # a: run
-                       MenuResult("select", 0),  # b: run
-                       MenuResult("select", 0),  # finish: Back to steps
+                       MenuResult("select", 0),  # a: Run
+                       MenuResult("select", 0),  # b: Run
+                       MenuResult("select", 0),  # all-complete: Back to steps
                        MenuResult("select", 0),  # overview: redo a
-                       MenuResult("select", 0),  # a: run again
-                       MenuResult("select", 0),  # b: run again
-                       MenuResult("select", 2),  # finish: Exit
+                       MenuResult("select", 0),  # a: Run again
+                       MenuResult("select", 0),  # b: Run again
+                       MenuResult("select", 0),  # all-complete: Back to steps
+                       MenuResult("select", 4),  # overview: Exit installer
                        YES],
                 results=["continue"] * 4,
             )
@@ -354,41 +361,53 @@ class TestWizardFlow(unittest.TestCase):
                        MenuResult("select", 2),  # a: Back
                        YES,                      # confirm -> overview
                        MenuResult("select", 0),  # overview: a again
-                       MenuResult("select", 0),  # a: run
-                       MenuResult("select", 0),  # b: run
-                       MenuResult("select", 2),  # finish: Exit
+                       MenuResult("select", 0),  # a: Run
+                       MenuResult("select", 0),  # b: Run
+                       MenuResult("select", 0),  # all-complete: Back to steps
+                       MenuResult("select", 4),  # overview: Exit installer
                        YES],
                 results=["continue", "continue"],
             )
             self.assertEqual(make_wizard([StubStep("a"), StubStep("b")], ui, tmp).run(), 0)
-            self.assertEqual(len(ui.menu_titles), 8)
+            self.assertEqual(len(ui.menu_titles), 9)
 
-    def test_result_back_confirmation_declined_reshows_result_then_confirmed(self):
+    def test_result_back_goes_to_step_start_screen(self):
+        # Round 4 task 6: Back on the finish screen goes to *this
+        # step's* start screen -- no confirmation, no cross-step move
+        # (cross-step Back with confirmation lives on start screens).
         with tempfile.TemporaryDirectory() as tmp:
             ui = ScriptedUI(
                 menus=[MenuResult("select", 0),  # overview: a
-                       MenuResult("select", 0),  # a: run
-                       NO,                       # result Back declined
-                       YES,                      # result Back confirmed -> overview
-                       MenuResult("select", 4),  # overview: Exit (2 steps)
+                       MenuResult("select", 0),  # a: Run
+                       MenuResult("select", 3),  # a start: Exit installer
                        YES],
-                results=["back", "back"],
+                results=["back"],
             )
             w = make_wizard([StubStep("a"), StubStep("b")], ui, tmp)
             self.assertEqual(w.run(), 0)
-            self.assertEqual(len(ui.result_calls), 2)
+            self.assertEqual(len(ui.result_calls), 1)
             self.assertEqual(w.current_index, 0)
+            # The screen after the finish screen is the start screen
+            # (with its Exit installer item), not a confirmation.
+            self.assertEqual(ui.menu_titles[2][1],
+                             ["Run: Step a", "Shell escape", "Back",
+                              "Exit installer"])
 
-    def test_result_quit_confirmation_declined_then_confirmed(self):
+    def test_result_quit_is_ignored_no_exit_path(self):
+        # Round 4 task 6: the finish screen has no exit path -- the
+        # quit key is ignored and the screen is re-shown.
         with tempfile.TemporaryDirectory() as tmp:
             ui = ScriptedUI(
-                menus=[MenuResult("select", 0), MenuResult("select", 0),
-                       NO, YES],
-                results=["quit", "quit"],
+                menus=[MenuResult("select", 0),  # overview: a
+                       MenuResult("select", 0),  # a: Run
+                       MenuResult("select", 3),  # start: Exit installer
+                       YES],
+                results=["quit", "back"],  # quit ignored -> re-shown -> Back
             )
             a = StubStep("a")
             self.assertEqual(make_wizard([a], ui, tmp).run(), 0)
             self.assertEqual(a.runs, 1)
+            self.assertEqual(len(ui.result_calls), 2)  # finish screen re-shown
 
     def test_step_exit_confirmation_declined_then_confirmed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -407,10 +426,11 @@ class TestWizardFlow(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ui = ScriptedUI(
                 menus=[MenuResult("select", 0),  # overview: a
-                       MenuResult("shell"),      # a: shell escape
-                       MenuResult("select", 0),  # a: run
-                       MenuResult("select", 0),  # b: run
-                       MenuResult("select", 2),  # finish: Exit
+                       MenuResult("shell"),      # a start: shell escape
+                       MenuResult("select", 0),  # a: Run
+                       MenuResult("select", 0),  # b: Run
+                       MenuResult("select", 0),  # all-complete: Back to steps
+                       MenuResult("select", 4),  # overview: Exit installer
                        YES],
                 results=["continue", "continue"],
             )
@@ -423,11 +443,11 @@ class TestWizardFlow(unittest.TestCase):
             step = StubStep("flaky", returncode=3)
             ui = ScriptedUI(
                 menus=[MenuResult("select", 0),  # overview
-                       MenuResult("select", 0),  # run (fails)
-                       MenuResult("select", 0),  # run again (fails)
-                       NO,                       # result Quit declined
-                       YES],                     # result Quit confirmed
-                results=["retry", "quit", "quit"],  # 2nd quit re-shown after decline
+                       MenuResult("select", 0),  # Run (fails)
+                       MenuResult("select", 0),  # start: Run again (fails)
+                       MenuResult("select", 3),  # start: Exit installer
+                       YES],                     # exit confirmation
+                results=["retry", "back"],  # Retry/Back -> start screen
             )
             w = make_wizard([step], ui, tmp)
             self.assertEqual(w.run(), 0)
@@ -443,11 +463,11 @@ class TestWizardFlow(unittest.TestCase):
             step = StubStep("flaky", returncode=3)
             ui = ScriptedUI(
                 menus=[MenuResult("select", 0),  # overview
-                       MenuResult("select", 0),  # run (fails)
-                       MenuResult("select", 0),  # run again (fails)
-                       NO,                       # result Quit declined
-                       YES],                     # result Quit confirmed
-                results=["retry", "quit", "quit"],
+                       MenuResult("select", 0),  # Run (fails)
+                       MenuResult("select", 0),  # start: Run again (fails)
+                       MenuResult("select", 3),  # start: Exit installer
+                       YES],                     # exit confirmation
+                results=["retry", "back"],
             )
             w = make_wizard([step], ui, tmp)
             self.assertEqual(w.run(), 0)
@@ -490,6 +510,121 @@ class TestWizardFlow(unittest.TestCase):
             w.ui = ui2
             self.assertEqual(w._step_screen(w.steps[0]), "quit")
             self.assertTrue(any("[completed]" in line for line in ui2.menu_titles[0][2]))
+
+
+class TestNavigationModel(unittest.TestCase):
+    """Round 4 task 6: the start/setup/finish navigation model.
+
+    Exit installer exists ONLY on the overview and the step start
+    screens; shell escape always returns to exactly the screen the
+    user left; a step signals Back from its first setup screen with
+    :class:`StepBack` (start screen, no finish screen).
+    """
+
+    def test_start_screen_items_include_exit_installer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("quit"), YES])
+            w = make_wizard([StubStep("a")], ui, tmp)
+            self.assertEqual(w._step_screen(w.steps[0]), "quit")
+            self.assertEqual(ui.menu_titles[0][1],
+                             ["Run: Step a", "Shell escape", "Back",
+                              "Exit installer"])
+
+    def test_finish_screen_items_have_no_exit(self):
+        from gentoo_install import ui as ui_module
+        items, actions = ui_module.result_items(
+            RunResult(["x"], 0, Path("/tmp/x.log")))
+        self.assertEqual(items, ["Continue", "View log", "Back",
+                                 "Shell escape"])
+        self.assertNotIn("quit", actions.values())
+        items, actions = ui_module.result_items(RunResult(["x"], 1, None))
+        self.assertEqual(items, ["Retry", "Back", "Shell escape"])
+        self.assertNotIn("quit", actions.values())
+
+    def test_all_complete_screen_has_no_exit(self):
+        # The all-steps-complete screen offers only Back to steps and
+        # Shell escape -- Exit installer lives on the overview.
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("select", 0)])
+            w = make_wizard([StubStep("a")], ui, tmp)
+            w._finish()  # returns when the user goes back
+            self.assertEqual(ui.menu_titles[0][1],
+                             ["Back to steps", "Shell escape"])
+
+    def test_shell_escape_from_finish_screen_returns_to_finish_screen(self):
+        # Bug 1: escaping the shell from the finish screen must return
+        # to exactly that screen -- not to the step start screen.
+        with tempfile.TemporaryDirectory() as tmp:
+            a = StubStep("a")
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview: a
+                       MenuResult("select", 0),  # a: Run
+                       MenuResult("select", 0),  # all-complete: Back to steps
+                       MenuResult("select", 3),  # overview: Exit installer
+                       YES],
+                results=["shell", "continue"],
+            )
+            with unittest.mock.patch.object(runner, "run_shell", return_value=0) as shell:
+                self.assertEqual(make_wizard([a], ui, tmp).run(), 0)
+            shell.assert_called_once()
+            # The step ran exactly once and the finish screen was
+            # shown twice: after the shell it was re-shown (had the
+            # shell returned to the start screen, Run would have
+            # consumed another menu entry and run the step again).
+            self.assertEqual(a.runs, 1)
+            self.assertEqual(len(ui.result_calls), 2)
+
+    def test_stepback_from_setup_screen_shows_start_screen_no_finish(self):
+        # Back from a step's first setup screen: the wizard re-shows
+        # the start screen without a finish screen (no result, no
+        # completion), from where Exit installer is available.
+        class SetupStep(Step):
+            def __init__(self):
+                self.id = "setup"
+                self.title = "Step setup"
+                self.runs = 0
+
+            def run(self, ctx: StepContext) -> RunResult:
+                self.runs += 1
+                if self.runs == 1:
+                    raise StepBack  # Back from the first setup screen
+                return RunResult(command=[self.id], returncode=0,
+                                 log_path=Path("/tmp/log"),
+                                 dry_run=ctx.dry_run)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            step = SetupStep()
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview: setup
+                       MenuResult("select", 0),  # start: Run (StepBack)
+                       MenuResult("select", 3),  # start again: Exit installer
+                       YES],
+                results=[],  # no finish screen is ever shown
+            )
+            w = make_wizard([step], ui, tmp)
+            self.assertEqual(w.run(), 0)
+            self.assertEqual(step.runs, 1)
+            self.assertEqual(ui.result_calls, [])
+            self.assertEqual(st.load_state(Path(tmp) / "state.json").completed,
+                             [])
+
+    def test_finish_back_stays_within_step_no_confirmation(self):
+        # Finish-screen Back is within-step navigation: it re-shows
+        # this step's start screen with NO confirmation menu (the
+        # confirmation rule is for cross-step Back on start screens).
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview: a
+                       MenuResult("select", 0),  # a: Run
+                       MenuResult("select", 3),  # a start: Exit installer
+                       YES],
+                results=["back"],
+            )
+            self.assertEqual(make_wizard([StubStep("a")], ui, tmp).run(), 0)
+            # The only Yes/No menu is the final Exit-installer
+            # confirmation (menu_titles[-1]); the finish-screen Back
+            # itself re-showed the start screen with no confirmation.
+            self.assertNotIn(["Yes", "No"], [t[1] for t in ui.menu_titles[:-1]])
 
 
 class TestDefaultSteps(unittest.TestCase):

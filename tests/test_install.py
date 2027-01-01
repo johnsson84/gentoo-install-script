@@ -65,9 +65,11 @@ class TestInstallMain(unittest.TestCase):
             argv = ["--plain", "--dry-run",
                     "--state", str(Path(tmp) / "state.json"),
                     "--log-dir", str(Path(tmp) / "logs")]
-            # First run: run the first step, then quit from the result
-            # screen (Back? no: q -> confirm Yes), saving a completion.
-            first_inputs = iter(["1", "1", "q", "1"])
+            # First run: run the first step; on the finish screen the
+            # quit key is ignored (Round 4 task 6: no exit path), so
+            # go Back to the step start screen, then Exit installer
+            # (4 -> confirm 1), saving a completion.
+            first_inputs = iter(["1", "1", "q", "3", "4", "1"])
             with unittest.mock.patch.object(builtins, "input", lambda _p: next(first_inputs)), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(install.main(argv), 0)

@@ -134,12 +134,18 @@ def compute_box_geometry(
 # ---------------------------------------------------------------------------
 
 def result_items(result) -> tuple[list[str], dict[str, int]]:
-    """Menu items for a run result and the action each index maps to.
+    """Menu items for a run result (finish screen) and their actions.
+
+    Round 4 task 6 navigation model: the result screen is a step's
+    FINISH screen -- Back returns to this step's start screen,
+    Continue/Retry advance within the step, and there is NO
+    exit-installer option (Exit lives on the overview and the step
+    start screens only).
 
     A ``View log`` item (right after the primary Continue/Retry
     action) is included only when ``result.log_path`` is set, for
-    both success and failure; without a log path the four classic
-    items keep their original indices.
+    both success and failure; without a log path the remaining items
+    keep their original indices.
     """
     if result.returncode == 0:
         items = ["Continue"]
@@ -150,9 +156,9 @@ def result_items(result) -> tuple[list[str], dict[str, int]]:
     if getattr(result, "log_path", None) is not None:
         items.append("View log")
         actions[len(items) - 1] = "view_log"
-    items.extend(["Back", "Shell escape", "Quit"])
-    for offset, action in enumerate(("back", "shell", "quit")):
-        actions[len(items) - 3 + offset] = action
+    items.extend(["Back", "Shell escape"])
+    for offset, action in enumerate(("back", "shell")):
+        actions[len(items) - 2 + offset] = action
     return items, actions
 
 
@@ -199,13 +205,15 @@ class BaseUI:
         raise NotImplementedError
 
     def show_result(self, result) -> str:
-        """Show the post-run result screen; return an action string.
+        """Show the post-run finish screen; return an action string.
 
         Selecting ``View log`` (present only when ``result.log_path``
         is set) suspends the TUI and pages the log via
         :func:`runner.view_log`, then re-shows the result menu -- it
-        does not return to the wizard. All other actions behave as
-        before.
+        does not return to the wizard. The ``quit`` key has no exit
+        path on finish screens (Round 4 task 6); the returned
+        ``"quit"`` is ignored by the wizard, which re-shows the
+        screen. All other actions behave as before.
         """
         items, actions = result_items(result)
         while True:

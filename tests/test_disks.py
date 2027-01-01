@@ -25,7 +25,7 @@ from gentoo_install.steps.disks import (  # noqa: E402
     split_plan, swap_default_gib, validate_layout,
 )
 from gentoo_install.ui import MenuResult  # noqa: E402
-from gentoo_install.wizard import StepContext  # noqa: E402
+from gentoo_install.wizard import StepBack, StepContext  # noqa: E402
 
 SEL = lambda i: MenuResult("select", i)  # noqa: E731
 
@@ -482,7 +482,10 @@ class TestDisksStepFetching(unittest.TestCase):
         self.assertNotIn("Could not parse", error)
 
     def test_dry_run_drive_screen_shows_notice_and_no_disks(self):
-        ui = FakeDisksUI([SEL(2)])  # no disks: Exit is index 2
+        # Round 4 task 6: the drive screen is a setup screen -- Back
+        # (index 2 with no disks) raises StepBack to the step start
+        # screen; no result screen (Bug 2 fix).
+        ui = FakeDisksUI([SEL(2)])  # no disks: Back is index 2
         with tempfile.TemporaryDirectory() as tmp, \
                 unittest.mock.patch.object(
                     runner, "capture_command",
@@ -490,8 +493,8 @@ class TestDisksStepFetching(unittest.TestCase):
                                                stdout="", stderr="",
                                                log_path=Path(tmp) / "lsblk.log",
                                                dry_run=True)):
-            result = DisksStep().run(make_ctx(tmp, ui, dry_run=True))
-        self.assertEqual(result.returncode, 1)
+            with self.assertRaises(StepBack):
+                DisksStep().run(make_ctx(tmp, ui, dry_run=True))
         info = ui.menus_seen[0][2]
         self.assertTrue(any("dry-run" in line and "no disks" in line.lower()
                             for line in info), info)
@@ -571,23 +574,27 @@ class TestEditorInteractions(unittest.TestCase):
         self.assertIn(["mkfs.btrfs", "/dev/sda4"], state.data["disks"]["plan"])
 
     def test_invalid_size_keeps_value_and_shows_error(self):
-        # Set /efi to "bogus" (error shown on redraw), then Exit.
-        ui = FakeDisksUI([SEL(0), SEL(0), SEL(9)], prompts=["bogus"])
+        # Set /efi to "bogus" (error shown on redraw), then Back:
+        # editor Back -> drive screen -> Back -> StepBack (Round 4
+        # task 6: setup screens have no exit path -- Bug 2 fix).
+        ui = FakeDisksUI([SEL(0), SEL(0), SEL(9), SEL(3)], prompts=["bogus"])
         with tempfile.TemporaryDirectory() as tmp, \
                 contextlib.redirect_stdout(io.StringIO()):
-            result = self._step().run(make_ctx(tmp, ui))
-        self.assertEqual(result.returncode, 1)  # Exit without finalizing
-        self.assertEqual(len(ui.menus_seen), 3)  # drive, editor, redrawn editor
+            with self.assertRaises(StepBack):
+                self._step().run(make_ctx(tmp, ui))
+        # drive, editor, redrawn editor, drive again
+        self.assertEqual(len(ui.menus_seen), 4)
         self.assertTrue(any("Invalid size" in line for line in ui.menus_seen[2][2]))
 
     def test_finalize_declined_stays_in_editor(self):
-        # Finalize -> No, then Exit.
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(1), SEL(9)])
+        # Finalize -> No, then Back: editor -> drive -> StepBack.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(1), SEL(9), SEL(3)])
         with tempfile.TemporaryDirectory() as tmp, \
                 contextlib.redirect_stdout(io.StringIO()):
-            result = self._step().run(make_ctx(tmp, ui))
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(len(ui.menus_seen), 4)  # drive, editor, confirm, editor
+            with self.assertRaises(StepBack):
+                self._step().run(make_ctx(tmp, ui))
+        # drive, editor, confirm, editor, drive again
+        self.assertEqual(len(ui.menus_seen), 5)
 
     def test_swap_disable_via_submenu(self):
         # Swap submenu (2) -> Disable (1), Finalize, Yes, Mount now.
@@ -620,13 +627,15 @@ class TestEditorInteractions(unittest.TestCase):
 
     def test_enable_home_cancelled_shows_no_size_set_and_finalize_blocks(self):
         # Editor: /home (3) -> Enable (0) -> prompt cancelled (None),
-        # then Finalize (6) is blocked by validation, then Exit (9).
-        ui = FakeDisksUI([SEL(0), SEL(3), SEL(0), SEL(6), SEL(9)], prompts=[None])
+        # then Finalize (6) is blocked by validation, then Back (9) ->
+        # drive screen -> Back -> StepBack (Round 4 task 6).
+        ui = FakeDisksUI([SEL(0), SEL(3), SEL(0), SEL(6), SEL(9), SEL(3)],
+                         prompts=[None])
         state = State()
         with tempfile.TemporaryDirectory() as tmp, \
                 contextlib.redirect_stdout(io.StringIO()):
-            result = self._step().run(make_ctx(tmp, ui, state=state))
-        self.assertEqual(result.returncode, 1)
+            with self.assertRaises(StepBack):
+                self._step().run(make_ctx(tmp, ui, state=state))
         self.assertNotIn("disks", state.data)
         # Redrawn editor (menus_seen[3]) shows the no-size state, not 0 MiB.
         home_row = [item for item in ui.menus_seen[3][1]
@@ -645,22 +654,25 @@ class TestEditorInteractions(unittest.TestCase):
         self.assertNotIn("0 MiB", home_row)
 
     def test_editor_shell_escape_stays_in_editor(self):
-        ui = FakeDisksUI([SEL(0), SEL(8), SEL(9)])  # Shell escape row, then Exit
+        # Shell escape row (8), then Back (9) -> drive -> Back -> StepBack.
+        ui = FakeDisksUI([SEL(0), SEL(8), SEL(9), SEL(3)])
         with tempfile.TemporaryDirectory() as tmp, \
                 unittest.mock.patch.object(runner, "run_shell", return_value=0) as shell:
-            result = self._step().run(make_ctx(tmp, ui))
+            with self.assertRaises(StepBack):
+                self._step().run(make_ctx(tmp, ui))
         shell.assert_called_once()
-        self.assertEqual(result.returncode, 1)
 
     def test_partition_warning_shown_for_disk_with_partitions(self):
         # Drive: pick sda (0) -> dedicated warning screen: Continue (0)
-        # -> editor -> Exit (9). The warning screen comes first.
+        # -> editor -> Back (9) -> drive -> Back -> StepBack. The
+        # warning screen comes first.
         step = DisksStep(disk_fetcher=lambda ctx: [
             make_disk(partitions=(PartitionInfo("sda1", 512, "512M", "vfat"),))],
             meminfo_reader=lambda: MEMINFO_16G)
-        ui = FakeDisksUI([SEL(0), SEL(0), SEL(9)])
+        ui = FakeDisksUI([SEL(0), SEL(0), SEL(9), SEL(3)])
         with tempfile.TemporaryDirectory() as tmp:
-            step.run(make_ctx(tmp, ui))
+            with self.assertRaises(StepBack):
+                step.run(make_ctx(tmp, ui))
         self.assertEqual(ui.menus_seen[1][1], ["Continue", "Back"])
         self.assertIn("Warning! This disk already contains partitions.",
                       ui.menus_seen[1][2])
@@ -670,14 +682,14 @@ class TestEditorInteractions(unittest.TestCase):
 
     def test_nonempty_warning_back_returns_to_drive_screen(self):
         # Drive: pick sda (0) -> warning: Back (1) -> drive screen again
-        # -> Exit (1: Do it manually? no -- with one disk, Exit is 3).
+        # -> Back (3, with one disk) -> StepBack (Round 4 task 6).
         step = DisksStep(disk_fetcher=lambda ctx: [
             make_disk(partitions=(PartitionInfo("sda1", 512, "512M", "vfat"),))],
             meminfo_reader=lambda: MEMINFO_16G)
         ui = FakeDisksUI([SEL(0), SEL(1), SEL(3)])
         with tempfile.TemporaryDirectory() as tmp:
-            result = step.run(make_ctx(tmp, ui))
-        self.assertEqual(result.returncode, 1)
+            with self.assertRaises(StepBack):
+                step.run(make_ctx(tmp, ui))
         self.assertEqual(len(ui.menus_seen), 3)  # drive, warning, drive again
         self.assertEqual(ui.menus_seen[1][1], ["Continue", "Back"])
 
@@ -1195,29 +1207,42 @@ class TestExecution(unittest.TestCase):
         self.assertIsNone(announced[("wipefs", "-a", "/dev/sda")])
 
     def test_intermediate_menu_back_returns_to_editor(self):
-        # Finalize -> Yes -> Back to partitioning (1) -> editor Exit (9).
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(1), SEL(9)])
+        # Finalize -> Yes -> Back to partitioning (1) -> editor Back
+        # (9) -> drive screen -> Back -> StepBack (Round 4 task 6).
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(1), SEL(9), SEL(3)])
         state = State()
-        result, fake, _printed = self._run(ui, state=state)
-        self.assertEqual(result.returncode, 1)
+        fake = FakeDisksRunner()
+        with self.assertRaises(StepBack):
+            self._run(ui, state=state, fake=fake)
         self.assertFalse(any(cmd[0] == "mount" for cmd in fake.run_calls))
         self.assertTrue(state.data["disks"]["partitioned"])
         self.assertNotIn("executed", state.data["disks"])
-        # The intermediate menu was shown with the four options, and
-        # the editor was re-shown after Back.
+        # The intermediate menu was shown with the three setup-screen
+        # options (no Quit -- Round 4 task 6), and the editor was
+        # re-shown after Back.
         self.assertEqual(ui.menus_seen[3][1],
                          ["Mount now", "Back to partitioning",
-                          "Shell escape", "Quit"])
-        self.assertEqual(len(ui.menus_seen), 5)
+                          "Shell escape"])
+        self.assertEqual(len(ui.menus_seen), 6)  # + drive screen again
 
-    def test_intermediate_menu_quit_records_partitioned_only(self):
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(3)])
+    def test_intermediate_menu_quit_key_ignored_no_exit_path(self):
+        # Round 4 task 6: the intermediate menu is a setup screen with
+        # no exit path -- the quit key is ignored and the menu is
+        # re-shown. Leaving via Back to partitioning records
+        # partitioned only.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), MenuResult("quit"),
+                          SEL(1), SEL(9), SEL(3)])
         state = State()
-        result, fake, _printed = self._run(ui, state=state)
-        self.assertEqual(result.returncode, 1)
+        fake = FakeDisksRunner()
+        with self.assertRaises(StepBack):
+            self._run(ui, state=state, fake=fake)
         self.assertFalse(any(cmd[0] == "mount" for cmd in fake.run_calls))
         self.assertTrue(state.data["disks"]["partitioned"])
         self.assertNotIn("executed", state.data["disks"])
+        # The menu was re-shown after the ignored quit key.
+        self.assertEqual(ui.menus_seen[4][1],
+                         ["Mount now", "Back to partitioning",
+                          "Shell escape"])
 
     def test_intermediate_menu_shell_escape_then_mount(self):
         # Intermediate: Shell escape (2), then Mount now (0) again.
@@ -1282,11 +1307,13 @@ class TestExecution(unittest.TestCase):
 
     def test_phase1_back_leaves_luks_unlocked_and_unformatted(self):
         # Encrypt only; Finalize; Yes; Back to partitioning (1);
-        # editor Exit (9). Phase 1 must format only.
-        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(1), SEL(9)])
+        # editor Back (9) -> drive -> Back -> StepBack. Phase 1 must
+        # format only.
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(1), SEL(9), SEL(3)])
         state = State()
-        result, fake, _printed = self._run(ui, state=state)
-        self.assertEqual(result.returncode, 1)
+        fake = FakeDisksRunner()
+        with self.assertRaises(StepBack):
+            self._run(ui, state=state, fake=fake)
         self.assertIn(["cryptsetup", "luksFormat", "/dev/sda4"], fake.run_calls)
         self.assertFalse(any(c[:2] == ["cryptsetup", "luksOpen"]
                              for c in fake.run_calls))
@@ -1400,8 +1427,9 @@ class TestExecution(unittest.TestCase):
         state = State()
         state.data["disks"] = {"manual": False, "disk": "sda",
                                "layout": {}, "plan": []}
-        ui = FakeDisksUI([SEL(3)])  # one disk: Exit is index 3
-        self._run(ui, state=state)
+        ui = FakeDisksUI([SEL(3)])  # one disk: Back is index 3 -> StepBack
+        with self.assertRaises(StepBack):
+            self._run(ui, state=state)
         info = ui.menus_seen[0][2]
         self.assertTrue(any("executed nothing" in line
                             and "Finalize will now execute" in line
@@ -1411,8 +1439,9 @@ class TestExecution(unittest.TestCase):
         state = State()
         state.data["disks"] = {"manual": False, "disk": "sda",
                                "layout": {}, "plan": [], "executed": False}
-        ui = FakeDisksUI([SEL(3)])  # one disk: Exit is index 3
-        self._run(ui, state=state)
+        ui = FakeDisksUI([SEL(3)])  # one disk: Back is index 3 -> StepBack
+        with self.assertRaises(StepBack):
+            self._run(ui, state=state)
         info = ui.menus_seen[0][2]
         self.assertTrue(any("executed nothing" in line
                             and "Finalize will now execute" in line
@@ -1424,8 +1453,9 @@ class TestExecution(unittest.TestCase):
             with self.subTest(disks_state=disks_state):
                 state = State()
                 state.data["disks"] = dict(disks_state)
-                ui = FakeDisksUI([SEL(3)])
-                self._run(ui, state=state)
+                ui = FakeDisksUI([SEL(3)])  # Back -> StepBack
+                with self.assertRaises(StepBack):
+                    self._run(ui, state=state)
                 self.assertFalse(any("previewed" in line
                                      for line in ui.menus_seen[0][2]))
 
@@ -1508,20 +1538,26 @@ class TestPhaseBoundaryMarkers(unittest.TestCase):
         self.assertEqual(runs_after, phase2)
 
     def test_back_path_writes_no_phase2_marker(self):
-        # Finalize -> Yes -> Back to partitioning (1) -> editor Exit (9).
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(1), SEL(9)])
-        result, fake, _logs, _texts, _paths = self._run(ui)
-        self.assertEqual(result.returncode, 1)
+        # Finalize -> Yes -> Back to partitioning (1) -> editor Back
+        # (9) -> drive -> Back -> StepBack (Round 4 task 6).
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(1), SEL(9), SEL(3)])
+        fake = FakeDisksRunner()
+        with self.assertRaises(StepBack):
+            self._run(ui, fake=fake)
         self.assertIn(("logmsg", self.MARKER_P1), fake.events)
         self.assertNotIn(("logmsg", self.MARKER_P2), fake.events)
         _phase1, phase2 = split_plan(self._expected_plan())
         self.assertFalse(any(cmd in phase2 for cmd in fake.run_calls))
 
-    def test_quit_path_writes_no_phase2_marker(self):
-        # Finalize -> Yes -> intermediate menu: Quit (3).
-        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(3)])
-        result, fake, _logs, _texts, _paths = self._run(ui)
-        self.assertEqual(result.returncode, 1)
+    def test_quit_key_writes_no_phase2_marker(self):
+        # Round 4 task 6: the intermediate menu has no exit path --
+        # the quit key is ignored and the menu re-shown; leaving via
+        # Back writes no phase 2 marker either.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), MenuResult("quit"),
+                          SEL(1), SEL(9), SEL(3)])
+        fake = FakeDisksRunner()
+        with self.assertRaises(StepBack):
+            self._run(ui, fake=fake)
         self.assertIn(("logmsg", self.MARKER_P1), fake.events)
         self.assertNotIn(("logmsg", self.MARKER_P2), fake.events)
         _phase1, phase2 = split_plan(self._expected_plan())
@@ -1574,13 +1610,14 @@ class TestManualPath(unittest.TestCase):
         self.assertEqual(state.data["disks"], {"manual": True})
 
     def test_manual_declined_returns_to_drive_screen(self):
-        # Manual -> No -> drive screen again -> Exit.
+        # Manual -> No -> drive screen again -> Back (3) -> StepBack
+        # (Round 4 task 6: setup screens have no exit path).
         ui = FakeDisksUI([SEL(1), SEL(1), SEL(3)])
         state = State()
         with tempfile.TemporaryDirectory() as tmp, \
                 unittest.mock.patch.object(runner, "run_shell", return_value=0):
-            result = self._step().run(make_ctx(tmp, ui, state=state))
-        self.assertEqual(result.returncode, 1)
+            with self.assertRaises(StepBack):
+                self._step().run(make_ctx(tmp, ui, state=state))
         self.assertNotIn("disks", state.data)
         self.assertEqual(len(ui.menus_seen), 3)  # drive, confirm, drive again
 
