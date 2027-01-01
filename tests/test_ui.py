@@ -1,4 +1,6 @@
+import contextlib
 import io
+import re
 import sys
 import unittest
 import unittest.mock
@@ -248,7 +250,9 @@ class TestPlainTextUI(unittest.TestCase):
         u = FakePlainUI(["2"])
         outcome = u.show_menu(ui.TITLE_ART, ui.PLAIN_TITLE, ["One", "Two", "Three"])
         self.assertEqual(outcome, ui.MenuResult(kind="select", index=1))
-        self.assertIn("=", u.output.getvalue())
+        # Round 4 task 7: the menu box uses double-line borders.
+        self.assertIn("╔", u.output.getvalue())
+        self.assertIn("╝", u.output.getvalue())
         self.assertIn("2. Two", u.output.getvalue())
 
     def test_shell_quit_back_keys(self):
@@ -345,6 +349,237 @@ class TestPlainTextUI(unittest.TestCase):
         self.assertIn("no IPv4 address", u.output.getvalue())
         self.assertIn("run nmtui", u.output.getvalue())
         self.assertIn("Exit code: 1", u.output.getvalue())
+
+
+# ---------------------------------------------------------------------------
+# Round 4 task 7: visual pass (double-line menu box, unboxed info
+# sections with separators, left alignment, word-safe wrapping, quit hint)
+# ---------------------------------------------------------------------------
+
+class TestWordSafeWrapping(unittest.TestCase):
+    def test_wraps_at_word_boundaries(self):
+        self.assertEqual(ui.wrap_word_safe("alpha beta gamma delta", 11),
+                         ["alpha beta", "gamma delta"])
+
+    def test_never_breaks_mid_word(self):
+        # A word longer than the width gets its own line, never split.
+        lines = ui.wrap_word_safe("short averylongunbreakableword tail", 10)
+        self.assertEqual(lines, ["short", "averylongunbreakableword", "tail"])
+
+    def test_words_preserved_in_order(self):
+        text = "the quick brown fox jumps over the lazy dog 0123456789"
+        lines = ui.wrap_word_safe(text, 13)
+        self.assertEqual(" ".join(lines).split(), text.split())
+
+    def test_empty_and_whitespace(self):
+        self.assertEqual(ui.wrap_word_safe("", 10), [""])
+        self.assertEqual(ui.wrap_word_safe("   ", 10), [""])
+
+    def test_width_clamped_to_at_least_one(self):
+        self.assertEqual(ui.wrap_word_safe("ab cd", 0), ["ab", "cd"])
+
+
+class TestSectionLines(unittest.TestCase):
+    def test_separator_after_every_section(self):
+        lines = ui.section_lines([["a", "b"], ["c"]], 40)
+        self.assertEqual(lines, ["a", "b", ui.SECTION_SEPARATOR,
+                                 "c", ui.SECTION_SEPARATOR])
+
+    def test_separator_is_eight_dashes(self):
+        self.assertEqual(ui.SECTION_SEPARATOR, "--------")
+
+    def test_section_text_is_wrapped(self):
+        lines = ui.section_lines([["aaa bbb ccc"]], 7)
+        self.assertEqual(lines, ["aaa bbb", "ccc", ui.SECTION_SEPARATOR])
+
+    def test_menu_box_helpers(self):
+        self.assertEqual(ui.menu_box_top(6), "╔════╗")
+        self.assertEqual(ui.menu_box_bottom(6), "╚════╝")
+        self.assertEqual(ui.menu_box_top(0), "")
+        self.assertEqual(ui.menu_box_bottom(0), "")
+        self.assertEqual(ui.menu_box_top(1), "╔")
+
+
+class TestPlainSectionsAndBox(unittest.TestCase):
+    def test_sections_rendered_above_box_separated(self):
+        u = FakePlainUI(["1"])
+        u.show_menu((), "T", ["Go"],
+                    info_sections=[["status line"], ["command line"]])
+        out = u.output.getvalue()
+        i_status = out.index("status line")
+        i_cmd = out.index("command line")
+        i_box = out.index("╔")
+        seps = [m.start() for m in
+                re.finditer(re.escape(ui.SECTION_SEPARATOR), out)]
+        # Order: status, separator, command, separator, menu box.
+        self.assertEqual(len(seps), 2)
+        self.assertLess(i_status, seps[0])
+        self.assertLess(seps[0], i_cmd)
+        self.assertLess(i_cmd, seps[1])
+        self.assertLess(seps[1], i_box)
+
+    def test_sections_left_aligned_at_common_margin(self):
+        u = FakePlainUI(["1"])
+        u.show_menu((), "T", ["Go"],
+                    info_sections=[["short"],
+                                   ["a considerably longer line of text"]])
+        content = [ln for ln in u.output.getvalue().splitlines()
+                   if ln == ui.SECTION_SEPARATOR
+                   or ln.startswith(("short", "a considerably"))]
+        # 2 content lines + one separator after each section.
+        self.assertEqual(len(content), 4)
+        for ln in content:
+            self.assertEqual(ln, ln.lstrip())  # common left edge, no indent
+
+    def test_sections_wrap_never_mid_word(self):
+        text = "wrapping keeps whole words on every single line"
+        u = FakePlainUI(["1"], cols=20)
+        u.show_menu((), "T", ["Go"], info_sections=[[text]])
+        out_lines = u.output.getvalue().splitlines()
+        i_box = next(i for i, ln in enumerate(out_lines) if ln.startswith("╔"))
+        wrapped = [ln for ln in out_lines[:i_box]
+                   if ln and ln != "T" and ln != ui.SECTION_SEPARATOR]
+        self.assertEqual(" ".join(wrapped).split(), text.split())
+        for ln in wrapped:
+            self.assertLessEqual(len(ln), 20)
+
+    def test_flat_info_lines_still_rendered_below_box(self):
+        u = FakePlainUI(["1"])
+        u.show_menu((), "T", ["Go"], info_lines=["plain info"])
+        out = u.output.getvalue()
+        self.assertLess(out.index("╚"), out.index("plain info"))
+
+    def test_quit_hint_shown_on_ignored_quit_then_menu_reshown(self):
+        u = FakePlainUI(["q", "1"])
+        outcome = u.show_menu((), "T", ["One"], quit_hint=ui.QUIT_HINT)
+        self.assertEqual(outcome, ui.MenuResult(kind="select", index=0))
+        self.assertIn(ui.QUIT_HINT, u.output.getvalue())
+
+    def test_without_hint_q_still_returns_quit(self):
+        outcome = FakePlainUI(["q"]).show_menu((), "T", ["One"])
+        self.assertEqual(outcome.kind, "quit")
+
+
+@unittest.skipIf(ui.curses is None, "curses is not available")
+class TestCursesSectionsAndBox(unittest.TestCase):
+    def _draw(self, rows, cols, **kwargs):
+        fake = FakeStdscr(rows, cols)
+        obj = object.__new__(ui.CursesUI)  # bypass __init__ (no real terminal)
+        obj._stdscr = fake
+        obj._draw((), "T", ["One"], 0, [], ui.FOOTER_HINT, (), **kwargs)
+        return fake
+
+    def test_menu_box_uses_double_line_characters(self):
+        fake = self._draw(24, 40)
+        texts = [c[2] for c in fake.calls]
+        self.assertTrue(any(t.startswith("╔") and t.endswith("╗")
+                            for t in texts))
+        self.assertTrue(any(t.startswith("╚") and t.endswith("╝")
+                            for t in texts))
+        self.assertTrue(any(t.startswith("║") for t in texts))
+        # No single-line "=" borders or "|" sides remain.
+        self.assertFalse(any(t.startswith("=") for t in texts))
+        self.assertFalse(any(t.startswith("|") for t in texts))
+
+    def test_sections_above_box_with_separators_in_order(self):
+        fake = self._draw(40, 80,
+                          info_sections=[["status line"], ["command line"]])
+        pos = {}
+        for y, _x, text, _attr in fake.calls:
+            if text == "status line":
+                pos["status"] = y
+            elif text == "command line":
+                pos["command"] = y
+            elif text == ui.SECTION_SEPARATOR:
+                pos.setdefault("seps", []).append(y)
+            elif text.startswith("╔"):
+                pos["box"] = y
+        self.assertEqual(len(pos["seps"]), 2)
+        self.assertLess(pos["status"], pos["seps"][0])
+        self.assertLess(pos["seps"][0], pos["command"])
+        self.assertLess(pos["command"], pos["seps"][1])
+        self.assertLess(pos["seps"][1], pos["box"])
+
+    def test_sections_share_one_left_margin(self):
+        fake = self._draw(40, 80,
+                          info_sections=[["status line"], ["command line"]])
+        xs = {x for _y, x, text, _a in fake.calls
+              if text in ("status line", "command line",
+                          ui.SECTION_SEPARATOR)}
+        self.assertEqual(xs, {ui.CONTENT_LEFT_MARGIN})
+
+    def test_long_section_lines_wrap_without_mid_word_breaks(self):
+        text = "wrapping keeps whole words intact on every line"
+        fake = self._draw(40, 24, info_sections=[[text]])
+        wrapped = [t for _y, _x, t, _a in fake.calls
+                   if t not in ("T", ui.FOOTER_HINT, ui.SECTION_SEPARATOR)
+                   and t[:1] not in ("╔", "║", "╚")]
+        self.assertEqual(" ".join(wrapped).split(), text.split())
+        for ln in wrapped:
+            self.assertLessEqual(len(ln), 24 - ui.CONTENT_LEFT_MARGIN)
+
+    def test_quit_key_shows_hint_and_reshows_menu(self):
+        class KeyStdscr(FakeStdscr):
+            def __init__(self, keys):
+                super().__init__(24, 80)
+                self._keys = list(keys)
+
+            def getch(self):
+                return self._keys.pop(0)
+
+        fake = KeyStdscr([ord("q"), ord("\n")])
+        obj = object.__new__(ui.CursesUI)
+        obj._stdscr = fake
+        outcome = obj.show_menu((), "T", ["One"], quit_hint=ui.QUIT_HINT)
+        self.assertEqual(outcome, ui.MenuResult(kind="select", index=0))
+        texts = [c[2] for c in fake.calls]
+        # The hint is drawn exactly once -- on the re-shown menu after
+        # the ignored q, not on the first draw.
+        self.assertEqual(texts.count(ui.QUIT_HINT), 1)
+        first_bottom = next(i for i, t in enumerate(texts)
+                            if t.startswith("╚"))
+        self.assertGreater(texts.index(ui.QUIT_HINT), first_bottom)
+
+    def test_without_hint_q_still_returns_quit(self):
+        class KeyStdscr(FakeStdscr):
+            def __init__(self, keys):
+                super().__init__(24, 80)
+                self._keys = list(keys)
+
+            def getch(self):
+                return self._keys.pop(0)
+
+        fake = KeyStdscr([ord("q")])
+        obj = object.__new__(ui.CursesUI)
+        obj._stdscr = fake
+        outcome = obj.show_menu((), "T", ["One"])
+        self.assertEqual(outcome.kind, "quit")
+
+
+class RecordingUI(ui.BaseUI):
+    """Records show_menu kwargs; always returns 'back'."""
+
+    def __init__(self):
+        self.calls = []
+
+    def show_menu(self, art_lines, plain_title, items, **kwargs):
+        self.calls.append(kwargs)
+        return ui.MenuResult(kind="back")
+
+    @contextlib.contextmanager
+    def suspended(self):
+        yield
+
+
+class TestResultScreenQuitHint(unittest.TestCase):
+    def test_finish_screen_passes_quit_hint(self):
+        # Round 4 task 7: the finish (result) screen has no exit path;
+        # the ignored quit key gets the exit-availability hint.
+        u = RecordingUI()
+        result = RunResult(command=["x"], returncode=0, log_path=None)
+        self.assertEqual(u.show_result(result), "back")
+        self.assertEqual(len(u.calls), 1)
+        self.assertEqual(u.calls[0].get("quit_hint"), ui.QUIT_HINT)
 
 
 class TestResultHelpers(unittest.TestCase):

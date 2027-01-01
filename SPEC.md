@@ -26,10 +26,11 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** tasks 5 and 6 **pushed** (2027-01-01, awaiting
-  live checks); task 7 (visual pass) starting now. Each: coder →
-  reviewer → manager final check → commit/push dev → lead live
-  check. After that "The stage file" (Round 5). **Reminders:** if encryption was used,
+- **Next step:** tasks 5, 6 and 7 all **pushed** (2027-01-01),
+  awaiting the lead's live checks. After confirmation: "The stage
+  file" (Round 5). Open suggestions recorded below (LUKS text in
+  the Back-to-partitioning result summary; dynamic-vs-zero left
+  margin; two pre-existing minors). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -849,6 +850,24 @@ implemented until the lead agrees.
     no mid-word breaks, encrypted vs plain info text, menu box
     rendering unchanged in item handling.
 - Safety: display only; simulated; lead live-checks after push.
+- Status: **pushed** (2027-01-01), awaiting the lead's live check.
+- Implementation notes: `ui.py` gains `SECTION_SEPARATOR`,
+  `CONTENT_LEFT_MARGIN = 0`, `QUIT_HINT`, `wrap_word_safe`,
+  `section_lines`, double-line `menu_box_top/bottom` in both
+  backends; `show_menu` gains `info_sections`/`quit_hint`. Plain
+  backend box padding fixed (borders and item lines now equal
+  length). `disks.py` `_intermediate_menu` takes `encrypt` and
+  builds status + command sections; plain variant has no LUKS
+  mention (bug fixed). Quit hint on setup/finish screens and the
+  all-complete screen. 282 tests (+27).
+- Review verdict: **PASS** (2027-01-01, first attempt, no fix
+  round). Notes: left margin 0 is a literal reading of "common left
+  margin" — the lead should eyeball whether the dynamic-margin
+  reading ("the wider the lines, the further left") was meant;
+  pre-existing LUKS text in the Back-to-partitioning result summary
+  recorded under Open suggestions.
+- Manager final check: **passed** (2027-01-01) — 282 tests OK;
+  docs untouched by workers; artifacts cleaned; nothing destructive.
 
 ---
 
@@ -868,7 +887,24 @@ implemented until the lead agrees.
 
 ## Open suggestions — awaiting lead decision
 
-_(None yet. Manager records suggestions here; the lead decides.)_
+- **(2027-01-01, from task 7 review)** The Back-to-partitioning
+  result summary in `disks.py` (~line 1239) still says "phase 2
+  (unlock, encrypted filesystems and mounts)" regardless of the
+  layout — same class of LUKS-text bug as the fixed intermediate
+  menu, but on the result screen. Not fixed (out of task 7 scope).
+  Lead decides whether to fix.
+- **(2027-01-01)** Alignment interpretation: sections are rendered
+  at left margin 0 (always left). The lead's phrasing "the longer
+  lines are the more left aligned all get" could instead mean a
+  dynamic margin based on the widest line. Lead to confirm after
+  the live check.
+- **(2027-01-01, from task 6 review)** `_run_step` unknown-action
+  fallback treats the action as Continue; "restart" would be the
+  safer default for the no-forward-unless-done rule. Pre-existing;
+  lead decides.
+- **(2027-01-01, from task 6 review)** Plain-text backend EOF spin:
+  exhausted stdin loops on screens where quit is ignored
+  (pre-existing). Could treat EOF distinctly later.
 
 ## Deferred features — do NOT implement unless the lead asks
 

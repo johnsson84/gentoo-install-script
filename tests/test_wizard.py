@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gentoo_install import runner, state as st  # noqa: E402
 from gentoo_install.runner import RunResult  # noqa: E402
 from gentoo_install.steps import build_default_steps  # noqa: E402
-from gentoo_install.ui import MenuResult  # noqa: E402
+from gentoo_install.ui import MenuResult, QUIT_HINT  # noqa: E402
 from gentoo_install.wizard import (  # noqa: E402
     SEPARATOR, Step, StepBack, StepContext, Wizard,
 )
@@ -52,9 +52,13 @@ class ScriptedUI:
         yield
 
     def show_menu(self, art_lines, plain_title, items, **kwargs):
+        # Entry: (plain_title, items, info_lines, non_selectable, selected,
+        # info_sections, quit_hint) -- the last two added by Round 4 task 7.
         self.menu_titles.append((
             plain_title, list(items), list(kwargs.get("info_lines", ())),
             tuple(kwargs.get("non_selectable", ())), kwargs.get("selected", 0),
+            [list(section) for section in kwargs.get("info_sections", ())],
+            kwargs.get("quit_hint"),
         ))
         return self._menus.pop(0)
 
@@ -408,6 +412,24 @@ class TestWizardFlow(unittest.TestCase):
             self.assertEqual(make_wizard([a], ui, tmp).run(), 0)
             self.assertEqual(a.runs, 1)
             self.assertEqual(len(ui.result_calls), 2)  # finish screen re-shown
+
+    def test_all_complete_screen_quit_hint(self):
+        # Round 4 task 7: the all-complete screen ignores the quit key;
+        # it passes the hint that exit lives on the main menu and the
+        # step start screens (shown by the backends on the re-show).
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI(
+                menus=[MenuResult("select", 0),  # overview: step a
+                       MenuResult("select", 0),  # a: Run
+                       MenuResult("select", 0),  # all-complete: Back to steps
+                       MenuResult("select", 3),  # overview: Exit installer
+                       YES],
+                results=["continue"],
+            )
+            self.assertEqual(make_wizard([StubStep("a")], ui, tmp).run(), 0)
+            complete = next(entry for entry in ui.menu_titles
+                            if entry[1] == ["Back to steps", "Shell escape"])
+            self.assertEqual(complete[6], QUIT_HINT)
 
     def test_step_exit_confirmation_declined_then_confirmed(self):
         with tempfile.TemporaryDirectory() as tmp:

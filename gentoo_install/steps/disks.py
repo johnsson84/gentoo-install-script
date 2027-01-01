@@ -57,7 +57,7 @@ from pathlib import Path
 
 from .. import runner
 from ..runner import RunResult
-from ..ui import PLAIN_TITLE, TITLE_ART, MenuResult
+from ..ui import PLAIN_TITLE, QUIT_HINT, TITLE_ART, MenuResult
 from ..wizard import Step, StepBack, StepContext
 
 LSBLK_CMD: tuple[str, ...] = (
@@ -1102,39 +1102,60 @@ class DisksStep(Step):
         return None
 
     def _intermediate_menu(self, ctx: StepContext, disk: Disk,
-                           phase2: list[list[str]]) -> str:
+                           phase2: list[list[str]], *,
+                           encrypt: bool) -> str:
         """Setup screen shown after phase 1: mount / back / shell.
 
         Round 4 task 6 navigation model: this is a SETUP screen --
         "Back to partitioning" goes one screen back within the step
         (to the layout editor), Shell escape is available, and there
         is NO exit-installer option (the quit key is ignored and the
-        menu re-shown).
+        menu re-shown, with a hint that exit lives only on the main
+        menu and the step start screens).
 
-        The info lines keep the "Phase 1 complete..." record and list
-        the phase 2 commands (``luksOpen`` -> encrypted ``mkfs`` ->
-        ``mkdir`` -> mounts), so "Mount now" commits to exactly what
-        is shown. Returns ``"mount"`` or ``"back"``.
-        Shell escapes re-show the menu. Without a UI, proceed to
-        mounting (direct ``_execute_plan`` callers in tests).
+        Round 4 task 7 (visual pass): the screen is laid out as
+        separated unboxed sections -- status info block, ``--------``
+        separator, phase 2 command list, ``--------`` separator, menu
+        box -- via ``info_sections``. The status text matches the
+        chosen layout: with encryption it mentions LUKS formatting and
+        unlock; without encryption it does NOT mention LUKS at all.
+
+        The command section lists the phase 2 commands
+        (``luksOpen`` -> encrypted ``mkfs`` -> ``mkdir`` -> mounts when
+        encrypting, plain ``mkdir``/mounts otherwise), so "Mount now"
+        commits to exactly what is shown. Returns ``"mount"`` or
+        ``"back"``. Shell escapes re-show the menu. Without a UI,
+        proceed to mounting (direct ``_execute_plan`` callers in tests).
         """
         if getattr(ctx, "ui", None) is None:
             return "mount"
-        info = [
-            f"Phase 1 complete for /dev/{disk.name}: partitioning, "
-            "swap, LUKS formatting and unencrypted filesystems are done.",
-            "Mount now runs phase 2 (unlock, encrypted filesystems, "
-            "mkdir/mount). Back to partitioning returns to the layout "
-            "editor without recording executed (LUKS containers stay "
-            "unformatted).",
+        if encrypt:
+            status = [
+                f"Phase 1 complete for /dev/{disk.name}: partitioning, "
+                "swap, LUKS formatting and unencrypted filesystems are "
+                "done.",
+                "Mount now runs phase 2 (LUKS unlock, encrypted "
+                "filesystems, mkdir/mount). Back to partitioning "
+                "returns to the layout editor without recording "
+                "executed (LUKS containers stay unformatted).",
+            ]
+        else:
+            status = [
+                f"Phase 1 complete for /dev/{disk.name}: partitioning, "
+                "swap and filesystems are done.",
+                "Mount now runs phase 2 (mkdir/mount). Back to "
+                "partitioning returns to the layout editor without "
+                "recording executed.",
+            ]
+        sections = [
+            status,
+            command_list_lines("Mount now will run these commands:", phase2),
         ]
-        info.extend(command_list_lines(
-            "Mount now will run these commands:", phase2))
         while True:
             outcome = ctx.ui.show_menu(
                 (), "Mount now?", ["Mount now", "Back to partitioning",
                                    "Shell escape"],
-                info_lines=info, selected=0)
+                info_sections=sections, selected=0, quit_hint=QUIT_HINT)
             if outcome.kind == "select" and outcome.index is not None:
                 if outcome.index == 0:
                     return "mount"
@@ -1205,7 +1226,8 @@ class DisksStep(Step):
             "layout": layout_to_dict(disk, layout),
             "plan": [list(cmd) for cmd in plan], "partitioned": True,
         })
-        choice = self._intermediate_menu(ctx, disk, phase2)
+        choice = self._intermediate_menu(ctx, disk, phase2,
+                                         encrypt=layout.encrypt)
         if choice == "back":
             return self._result(
                 ctx, returncode=1,
@@ -1333,7 +1355,8 @@ class DisksStep(Step):
             if not disks:
                 info.append("No disks listed.")
             outcome = ctx.ui.show_menu(
-                TITLE_ART, PLAIN_TITLE, items, info_lines=info)
+                TITLE_ART, PLAIN_TITLE, items, info_lines=info,
+                quit_hint=QUIT_HINT)
             if outcome.kind == "select" and outcome.index is not None:
                 if outcome.index < len(disks):
                     chosen = disks[outcome.index]
@@ -1517,7 +1540,8 @@ class DisksStep(Step):
                             f"existing partition(s) — finalizing the plan would wipe it.")
             info.extend(errors)
             outcome = ctx.ui.show_menu(
-                TITLE_ART, PLAIN_TITLE, items, info_lines=info, selected=selected)
+                TITLE_ART, PLAIN_TITLE, items, info_lines=info, selected=selected,
+                quit_hint=QUIT_HINT)
             if outcome.kind == "select" and outcome.index is not None:
                 selected = outcome.index
                 errors = []

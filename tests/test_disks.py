@@ -24,7 +24,7 @@ from gentoo_install.steps.disks import (  # noqa: E402
     parse_size_mib, parted_print_command, partition_device, root_size_mib,
     split_plan, swap_default_gib, validate_layout,
 )
-from gentoo_install.ui import MenuResult  # noqa: E402
+from gentoo_install.ui import MenuResult, QUIT_HINT  # noqa: E402
 from gentoo_install.wizard import StepBack, StepContext  # noqa: E402
 
 SEL = lambda i: MenuResult("select", i)  # noqa: E731
@@ -196,9 +196,14 @@ class FakeDisksUI:
         yield
 
     def show_menu(self, art_lines, plain_title, items, **kwargs):
+        # Entry: (plain_title, items, info_lines, selected, info_sections,
+        # quit_hint) -- the last two added by Round 4 task 7.
         self.menus_seen.append((plain_title, list(items),
                                 list(kwargs.get("info_lines", ())),
-                                kwargs.get("selected", 0)))
+                                kwargs.get("selected", 0),
+                                [list(section)
+                                 for section in kwargs.get("info_sections", ())],
+                                kwargs.get("quit_hint")))
         return self._menus.pop(0)
 
     def prompt(self, text, *, default=None):
@@ -1067,11 +1072,13 @@ class TestExecution(unittest.TestCase):
     def test_intermediate_menu_lists_phase2_commands(self):
         # The intermediate menu keeps the "Phase 1 complete..." info
         # and adds the phase 2 command list, so "Mount now" commits to
-        # exactly what is shown.
+        # exactly what is shown. Round 4 task 7: both arrive as
+        # unboxed info sections (status block, command block).
         ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         result, _fake, _printed = self._run(ui, state=State())
         self.assertEqual(result.returncode, 0)
-        info = "\n".join(ui.menus_seen[3][2])
+        sections = ui.menus_seen[3][4]
+        info = "\n".join(line for section in sections for line in section)
         self.assertIn("Phase 1 complete for /dev/sda", info)
         self.assertIn("Mount now will run these commands:", info)
         _phase1, phase2 = split_plan(self._expected_plain_plan())
@@ -1089,13 +1096,73 @@ class TestExecution(unittest.TestCase):
         result, _fake, _printed = self._run(
             ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
         self.assertEqual(result.returncode, 0)
-        info = "\n".join(ui.menus_seen[4][2])
+        sections = ui.menus_seen[4][4]
+        info = "\n".join(line for section in sections for line in section)
         self.assertIn("Phase 1 complete for /dev/sda", info)
         _phase1, phase2 = split_plan(self._encrypted_plan())
         for index, cmd in enumerate(phase2):
             self.assertIn(f"  {index + 1}. " + shlex.join(cmd), info)
         self.assertIn("cryptsetup luksOpen /dev/sda4 root", info)
         self.assertIn("mkfs.xfs /dev/mapper/root", info)
+
+    def test_intermediate_screen_section_order_and_quit_hint(self):
+        # Round 4 task 7: the intermediate screen carries exactly two
+        # info sections in order -- the status block first, the phase 2
+        # command list second (the backends render them separated by
+        # ``--------`` lines above the menu box). The menu items and
+        # their handling are unchanged (task 6), and the ignored quit
+        # key gets the exit-availability hint.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        result, _fake, _printed = self._run(ui, state=State())
+        self.assertEqual(result.returncode, 0)
+        seen = ui.menus_seen[3]
+        self.assertEqual(seen[1], ["Mount now", "Back to partitioning",
+                                   "Shell escape"])
+        sections = seen[4]
+        self.assertEqual(len(sections), 2)
+        self.assertTrue(sections[0][0].startswith("Phase 1 complete"))
+        self.assertEqual(sections[1][0],
+                         "Mount now will run these commands:")
+        self.assertEqual(seen[5], QUIT_HINT)
+        # No flat info_lines are passed anymore on this screen.
+        self.assertEqual(seen[2], [])
+
+    def test_intermediate_info_plain_variant_has_no_luks_mention(self):
+        # Round 4 task 7 LUKS fix: without encryption the intermediate
+        # menu info must not mention LUKS (or unlocking) at all -- the
+        # old text hardcoded "LUKS formatting" regardless of the choice.
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        result, _fake, _printed = self._run(ui, state=State())
+        self.assertEqual(result.returncode, 0)
+        sections = ui.menus_seen[3][4]
+        info = "\n".join(line for section in sections for line in section)
+        self.assertIn("Phase 1 complete for /dev/sda", info)
+        self.assertNotIn("LUKS", info)
+        self.assertNotIn("luks", info)
+        self.assertNotIn("unlock", info.lower())
+
+    def test_intermediate_info_encrypted_variant_mentions_luks(self):
+        # With encryption the status block does mention LUKS formatting
+        # and the phase 2 unlock.
+        ui = FakeDisksUI([SEL(0), SEL(5), SEL(6), SEL(0), SEL(0)])
+        result, _fake, _printed = self._run(
+            ui, state=State(), fake=FakeDisksRunner(parted_text=PARTED_PRINT_4))
+        self.assertEqual(result.returncode, 0)
+        status = "\n".join(ui.menus_seen[4][4][0])
+        self.assertIn("LUKS formatting", status)
+        self.assertIn("LUKS unlock", status)
+
+    def test_setup_screens_pass_quit_hint(self):
+        # Round 4 task 7: every disks setup screen that re-shows itself
+        # on the ignored quit key (drive screen, layout editor) passes
+        # the exit-availability hint.
+        ui = FakeDisksUI([SEL(0), SEL(9), SEL(3)])  # drive, editor, Back, Back
+        with self.assertRaises(StepBack):
+            self._run(ui, state=State())
+        # drive screen -> editor -> drive screen (editor Back) -> StepBack
+        self.assertEqual(len(ui.menus_seen), 3)
+        for entry in ui.menus_seen:
+            self.assertEqual(entry[5], QUIT_HINT)
 
     def test_whole_step_run_shares_one_step_log(self):
         # Round 4 task 4: one log per step run -- every runner call of

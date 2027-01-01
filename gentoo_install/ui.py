@@ -1,8 +1,14 @@
 """Terminal UI: curses menu screens with a plain-text fallback.
 
-Appearance (per the lead's ``gentoo-update`` tool): title centered at the
-top, a ``=``-bordered menu box centered on screen with the selected entry
-reverse-highlighted, and preview/info lines below the box.
+Appearance (Round 4 task 7 visual pass): title centered at the top, the
+menu in a double-line bordered box (:func:`menu_box_top`/:func:`menu_box_bottom`,
+``╔═╗``/``╚═╝``/``║`` style) -- the menu is the only box -- with the
+selected entry reverse-highlighted. Info/plan/command text is NOT boxed:
+:attr:`info_sections` renders unboxed sections above the menu box,
+left-aligned to a common left margin (:data:`CONTENT_LEFT_MARGIN`),
+separated by ``--------`` separator lines
+(:data:`SECTION_SEPARATOR`), and wrapped at the available width without
+ever breaking mid-word (:func:`wrap_word_safe`).
 
 The ASCII-art title is used only when it fits the terminal width; the
 required width is derived from the art itself (its longest line), never a
@@ -41,6 +47,16 @@ TITLE_ART: tuple[str, ...] = (
 PLAIN_TITLE = "Gentoo Installer"
 FOOTER_HINT = "↑/↓ or j/k: select  •  Enter: confirm  •  s: shell  •  q: quit  •  b: back"
 PLAIN_FOOTER_HINT = "Enter a number, or s (shell), q (quit), b (back)"
+
+# Round 4 task 7 (visual pass): unboxed info sections. Sections are
+# separated by ``--------`` lines and left-aligned to a common margin;
+# text wraps at the available width but never mid-word.
+SECTION_SEPARATOR = "--------"
+CONTENT_LEFT_MARGIN = 0
+# Shown when the quit key is pressed on a setup/finish screen, where
+# quit is ignored and the menu is re-shown (Round 4 task 6 model).
+QUIT_HINT = ("Exit installer is only available from the main menu and "
+             "the step start screens.")
 
 
 @dataclass(frozen=True)
@@ -103,6 +119,71 @@ def title_lines_for_width(
     return [plain_title]
 
 
+def wrap_word_safe(text: str, width: int) -> list[str]:
+    """Wrap ``text`` at word boundaries; never break mid-word.
+
+    Greedy wrapping: words are placed on a line while they fit within
+    ``width`` columns. A single word longer than ``width`` gets its own
+    line and is never split, so such a line may exceed ``width`` --
+    that is the intended trade-off (no mid-word breaks, ever).
+    """
+    if width < 1:
+        width = 1
+    words = text.split()
+    if not words:
+        return [""]
+    lines: list[str] = []
+    current = words[0]
+    for word in words[1:]:
+        if len(current) + 1 + len(word) <= width:
+            current = f"{current} {word}"
+        else:
+            lines.append(current)
+            current = word
+    lines.append(current)
+    return lines
+
+
+def section_lines(
+    sections,
+    width: int,
+    *,
+    separator: str = SECTION_SEPARATOR,
+) -> list[str]:
+    """Expand unboxed info ``sections`` into display lines.
+
+    Each section contributes its lines (word-wrapped to ``width``),
+    followed by a ``separator`` line -- including after the last
+    section, so the block is also visually separated from whatever
+    follows it (the menu box). All lines share one left edge; the
+    drawing backends place them at :data:`CONTENT_LEFT_MARGIN`.
+    """
+    lines: list[str] = []
+    for section in sections:
+        for text in section:
+            lines.extend(wrap_word_safe(text, width))
+        lines.append(separator)
+    return lines
+
+
+def menu_box_top(width: int) -> str:
+    """Double-line top border ``╔═...═╗`` of ``width`` columns."""
+    if width <= 0:
+        return ""
+    if width == 1:
+        return "╔"
+    return "╔" + "═" * (width - 2) + "╗"
+
+
+def menu_box_bottom(width: int) -> str:
+    """Double-line bottom border ``╚═...═╝`` of ``width`` columns."""
+    if width <= 0:
+        return ""
+    if width == 1:
+        return "╚"
+    return "╚" + "═" * (width - 2) + "╝"
+
+
 def compute_box_geometry(
     cols: int,
     rows: int,
@@ -120,7 +201,7 @@ def compute_box_geometry(
     # Cap at cols (never wider than the terminal), leave a column of
     # breathing room where there is room for it, but never go below 1.
     width = max(1, min(max(cols, 1), max(cols - 2, 1), content_width + 4)) if cols > 0 else 1
-    height = item_count + 2  # top and bottom '=' borders
+    height = item_count + 2  # top and bottom double-line borders
     total = title_height + 1 + height + 1 + info_height
     y = max(1, (rows - total) // 2) if rows > total else 1
     # x=0 only when the box fills (nearly) the whole width; otherwise
@@ -189,10 +270,26 @@ class BaseUI:
         items: list[str],
         *,
         info_lines: tuple[str, ...] | list[str] = (),
+        info_sections: tuple | list | None = None,
         selected: int = 0,
         footer: str = FOOTER_HINT,
         non_selectable: tuple[int, ...] | list[int] = (),
+        quit_hint: str | None = None,
     ) -> MenuResult:
+        """Show a menu; return the user's :class:`MenuResult`.
+
+        Round 4 task 7 (visual pass): the menu is drawn in a double-line
+        box -- the only box on screen. ``info_sections`` (a sequence of
+        sections, each a sequence of text lines) renders the unboxed
+        info ABOVE the menu box: sections left-aligned to a common left
+        margin, separated by ``--------`` lines (also between the last
+        section and the box), word-wrapped at the available width and
+        never broken mid-word. When ``info_sections`` is given,
+        ``info_lines`` is ignored. ``quit_hint``, when set, is shown and
+        the menu re-shown instead of returning a ``quit`` result (setup/
+        finish screens have no exit path); without it, ``q`` quits as
+        before.
+        """
         raise NotImplementedError
 
     def prompt(self, text: str, *, default: str | None = None) -> str | None:
@@ -224,6 +321,9 @@ class BaseUI:
                 info_lines=result_info_lines(result),
                 selected=0,
                 footer=PLAIN_FOOTER_HINT if isinstance(self, PlainTextUI) else FOOTER_HINT,
+                # Finish screen: no exit path -- the quit key shows the
+                # hint and re-shows the screen (Round 4 task 7).
+                quit_hint=QUIT_HINT,
             )
             if outcome.kind == "select" and outcome.index in actions:
                 action = actions[outcome.index]
@@ -326,17 +426,34 @@ class CursesUI(BaseUI):
         info_lines,
         footer,
         non_selectable=(),
+        info_sections=None,
+        hint=None,
     ) -> None:
         stdscr = self._stdscr
         rows, cols = stdscr.getmaxyx()
         title = title_lines_for_width(art_lines, plain_title, cols)
         use_art = bool(art_lines) and len(title) > 1
+        # Unboxed info sections (Round 4 task 7): rendered ABOVE the menu
+        # box, left-aligned to the common left margin, separated by
+        # ``--------`` lines (including between the last section and the
+        # box), word-wrapped at the available width.
+        sections = [list(section) for section in (info_sections or ()) if section]
+        block = (section_lines(sections, max(1, cols - CONTENT_LEFT_MARGIN))
+                 if sections else [])
         x, y, width, height = compute_box_geometry(
-            cols, rows, len(items), len(title), len(info_lines) + 1,
+            cols, rows, len(items), len(title),
+            0 if block else len(info_lines) + 1,
             max((len(i) for i in items), default=0),
         )
+        if block:
+            # Centre the whole stack: title, blank line, sections, box,
+            # blank line, footer.
+            total = len(title) + 1 + len(block) + height + 2
+            title_top = max(0, (rows - total) // 2)
+            y = title_top + len(title) + 1 + len(block)
         stdscr.erase()
-        title_top = max(0, y - len(title) - 1)
+        if not block:
+            title_top = max(0, y - len(title) - 1)
         if use_art:
             # Draw the art as one block with a single left edge so the
             # slanted shape (and each line's own leading spaces) is
@@ -348,8 +465,12 @@ class CursesUI(BaseUI):
             for i, line in enumerate(title):
                 self._addstr(title_top + i, (cols - len(line)) // 2, line,
                              curses.A_BOLD)
+        if block:
+            block_top = title_top + len(title) + 1
+            for i, line in enumerate(block):
+                self._addstr(block_top + i, CONTENT_LEFT_MARGIN, line)
         box_top = y
-        self._addstr(box_top, x, "=" * width)
+        self._addstr(box_top, x, menu_box_top(width))
         blocked = set(non_selectable)
         for i, item in enumerate(items):
             if i in blocked:
@@ -361,24 +482,35 @@ class CursesUI(BaseUI):
             inner = f"  {item}  "
             inner_width = max(0, width - 2)
             inner = inner[:inner_width].ljust(inner_width)
-            self._addstr(box_top + 1 + i, x, f"|{inner}|", attr)
-        self._addstr(box_top + 1 + len(items), x, "=" * width)
-        info_top = box_top + 1 + len(items) + 2
-        for i, line in enumerate(info_lines):
-            self._addstr(info_top + i, (cols - len(line)) // 2, line)
+            self._addstr(box_top + 1 + i, x, f"║{inner}║", attr)
+        self._addstr(box_top + 1 + len(items), x, menu_box_bottom(width))
+        if block:
+            footer_y = box_top + height + 1
+        else:
+            info_top = box_top + 1 + len(items) + 2
+            for i, line in enumerate(info_lines):
+                self._addstr(info_top + i, (cols - len(line)) // 2, line)
+            footer_y = info_top + len(info_lines) + 1
         if footer:
-            self._addstr(info_top + len(info_lines) + 1, (cols - len(footer)) // 2, footer)
+            self._addstr(footer_y, (cols - len(footer)) // 2, footer)
+        if hint:
+            self._addstr(footer_y + (1 if footer else 0),
+                         (cols - len(hint)) // 2, hint)
         stdscr.refresh()
 
     def show_menu(self, art_lines, plain_title, items, *, info_lines=(),
-                  selected=0, footer=FOOTER_HINT, non_selectable=()) -> MenuResult:
+                  info_sections=None, selected=0, footer=FOOTER_HINT,
+                  non_selectable=(), quit_hint=None) -> MenuResult:
         if not items:
             return MenuResult(kind="back")
         blocked = set(non_selectable)
         selected = snap_selection(selected, len(items), blocked)
+        hint = None
         while True:
             try:
-                self._draw(art_lines, plain_title, items, selected, list(info_lines), footer, blocked)
+                self._draw(art_lines, plain_title, items, selected,
+                           list(info_lines), footer, blocked,
+                           info_sections=info_sections, hint=hint)
             except curses.error:
                 self._stdscr.erase()
                 self._addstr(0, 0, "Terminal too small.")
@@ -389,6 +521,7 @@ class CursesUI(BaseUI):
                 key = self._stdscr.getch()
             except KeyboardInterrupt:
                 return MenuResult(kind="quit")
+            hint = None  # any key clears a previously shown quit hint
             if key in (curses.KEY_UP, ord("k")):
                 selected = move_selection(selected, -1, len(items), blocked)
             elif key in (curses.KEY_DOWN, ord("j")):
@@ -398,7 +531,12 @@ class CursesUI(BaseUI):
                     continue
                 return MenuResult(kind="select", index=selected)
             elif key in (ord("q"), ord("Q")):
-                return MenuResult(kind="quit")
+                if quit_hint is not None:
+                    # No exit path on this screen: show the hint and
+                    # re-show the menu (Round 4 task 7).
+                    hint = quit_hint
+                else:
+                    return MenuResult(kind="quit")
             elif key in (ord("s"), ord("S")):
                 return MenuResult(kind="shell")
             elif key in (ord("b"), ord("B"), 27):
@@ -445,29 +583,48 @@ class PlainTextUI(BaseUI):
         yield
 
     def show_menu(self, art_lines, plain_title, items, *, info_lines=(),
-                  selected=0, footer=PLAIN_FOOTER_HINT, non_selectable=()) -> MenuResult:
+                  info_sections=None, selected=0, footer=PLAIN_FOOTER_HINT,
+                  non_selectable=(), quit_hint=None) -> MenuResult:
         if not items:
             return MenuResult(kind="back")
         blocked = set(non_selectable)
         selected = snap_selection(selected, len(items), blocked)
         _, cols = self._size_func()
         title = title_lines_for_width(art_lines, plain_title, cols)
-        width = max(len(i) + 6 for i in items) + 2
+        # Unboxed info sections (Round 4 task 7): above the box, left
+        # aligned, ``--------``-separated, word-wrapped, never mid-word.
+        sections = [list(section) for section in (info_sections or ()) if section]
+        block = (section_lines(sections, max(1, cols - CONTENT_LEFT_MARGIN))
+                 if sections else [])
+        # Box width fits the longest rendered entry line
+        # ("  n. item  "): item + " n." + six padding columns + border.
+        width = max(
+            (len(item) + 6 + len(f"{number}.")
+             for number, item in enumerate(items, start=1)),
+            default=8,
+        ) + 2
+        inner_width = max(0, width - 2)
         while True:
             for line in title:
                 self._print(line)
             self._print()
-            self._print("=" * width)
+            for line in block:
+                self._print(line)
+            self._print(menu_box_top(width))
             for i, item in enumerate(items):
                 if i in blocked:
                     # Display-only / locked: no number, so it cannot be picked.
-                    self._print(f"|     {item}     |")
+                    inner = item.center(inner_width)[:inner_width]
                 else:
                     marker = ">" if i == selected else " "
-                    self._print(f"| {marker} {i + 1}. {item} {'<' if i == selected else ' '} |")
-            self._print("=" * width)
-            for line in info_lines:
-                self._print(line)
+                    inner = (f" {marker} {i + 1}. {item} "
+                             f"{'<' if i == selected else ' '}")
+                    inner = inner[:inner_width].ljust(inner_width)
+                self._print(f"║{inner}║")
+            self._print(menu_box_bottom(width))
+            if not block:
+                for line in info_lines:
+                    self._print(line)
             if footer:
                 self._print(footer)
             try:
@@ -477,6 +634,11 @@ class PlainTextUI(BaseUI):
             if raw in ("s", "shell"):
                 return MenuResult(kind="shell")
             if raw in ("q", "quit"):
+                if quit_hint is not None:
+                    # No exit path on this screen: show the hint, then
+                    # re-show the menu (Round 4 task 7).
+                    self._print(quit_hint)
+                    continue
                 return MenuResult(kind="quit")
             if raw in ("b", "back", ""):
                 # Empty input re-selects the highlighted entry.
@@ -507,6 +669,7 @@ def build_ui(*, force_plain: bool = False) -> BaseUI:
 
 
 __all__ = [
+    "CONTENT_LEFT_MARGIN",
     "BaseUI",
     "CursesUI",
     "FOOTER_HINT",
@@ -514,14 +677,20 @@ __all__ = [
     "PLAIN_FOOTER_HINT",
     "PLAIN_TITLE",
     "PlainTextUI",
+    "QUIT_HINT",
+    "SECTION_SEPARATOR",
     "TITLE_ART",
     "art_width",
     "build_ui",
     "compute_box_geometry",
+    "menu_box_bottom",
+    "menu_box_top",
     "result_info_lines",
     "move_selection",
     "result_items",
+    "section_lines",
     "selectable_indices",
     "snap_selection",
     "title_lines_for_width",
+    "wrap_word_safe",
 ]

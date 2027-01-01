@@ -46,7 +46,7 @@ from pathlib import Path
 
 from . import runner, state as state_module
 from .runner import RunResult
-from .ui import PLAIN_TITLE, TITLE_ART, MenuResult
+from .ui import PLAIN_TITLE, QUIT_HINT, TITLE_ART, MenuResult
 
 SEPARATOR = "-------"
 
@@ -338,13 +338,15 @@ class Wizard:
         Round 4 task 6: no exit-installer option here -- Exit lives on
         the overview and the step start screens only. "Back to steps"
         (or the back key) returns to the overview, from where Exit
-        installer is available.
+        installer is available. Round 4 task 7: the ignored quit key
+        shows ``QUIT_HINT`` before the screen is re-shown.
         """
         while True:
             outcome = self.ui.show_menu(
                 TITLE_ART, PLAIN_TITLE,
                 ["Back to steps", "Shell escape"],
                 info_lines=[f"All {len(self.steps)} steps complete."],
+                quit_hint=QUIT_HINT,
             )
             if outcome.kind == "select":
                 if outcome.index == 0:
