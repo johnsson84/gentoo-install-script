@@ -14,14 +14,14 @@ A new manager session should be able to pick up from this file alone.
 ## Current state
 
 - **Branch:** `dev` (created 2026-12-31 from `master`).
-- **Current round:** Round 4 ("Preparing the disks") — **closed for
-  now by the lead** (2027-01-01): "Now i consider prepare disks
-  section done for now." Tasks 4–12 are thereby live-confirmed as a
-  section (task 12's notice fix confirmed explicitly; subvolumes
-  confirmed explicitly). Fresh max-3 loop per task; a later finding
-  reopens the section as a new task on the lead's go-ahead.
-  (Workflow clarified 2026-12-31: a lead report is discussion, not a
-  go-ahead; a fix starts a new task within the same round, fresh
+- **Current round:** Round 4 ("Preparing the disks") — section was
+  closed for now by the lead (2027-01-01), then **reopened as
+  task 13** on the lead's go-ahead (2027-01-01): fix the
+  Back-to-partitioning result summary (adaptive LUKS text, same
+  pattern as the intermediate menu) + plain-backend EOF abort.
+  Tasks 4–12 remain live-confirmed as a section. Fresh max-3 loop per
+  task. (Workflow clarified 2026-12-31: a lead report is discussion,
+  not a go-ahead; a fix starts a new task within the same round, fresh
   max-3 loop, only on explicit go-ahead.)
 - **Rules change recorded:** AGENTS.md §8 "UI render tests" added
   (lead-approved 2027-01-01): every screen that renders long free
@@ -29,13 +29,18 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** WAIT for the lead's reply about the next chapter —
-  he is reading the handbook and will write what he thinks should
-  happen; the manager checks it and gives his take, then waits for a
-  go-ahead before opening Round 5 ("The stage file"). Do NOT start
-  Round 5 work unprompted. Open suggestions recorded below (LUKS text
-  in the Back-to-partitioning result summary; dynamic-vs-zero left
-  margin; two pre-existing minors). **Reminders:** if encryption was used,
+- **Next step:** task 13 **pushed** to origin/dev (2027-01-01),
+  awaiting the lead's live check (review PASS, first attempt; manager
+  final check passed; see the task 13 record below). After
+  task 13 is pushed and live-confirmed: WAIT for the lead's reply about
+  the next chapter — he is reading the handbook and will write what he
+  thinks should happen; the manager checks it and gives his take, then
+  waits for a go-ahead before opening Round 5 ("The stage file"). Do
+  NOT start Round 5 work unprompted. Open suggestions status: LUKS
+  text + EOF spin approved (task 13); left-margin closed as matches
+  intent; unknown-action fallback on hold (lead: keep for now —
+  manager clarified it is unrelated to placeholder steps; lead may
+  revisit). **Reminders:** if encryption was used,
   `sys-fs/cryptsetup` (+ `btrfs-progs` if btrfs) must be installed
   *inside the chroot* before the initramfs; if a manual disk config
   was used, later steps must tolerate an unknown layout.
@@ -1010,23 +1015,27 @@ implemented until the lead agrees.
 ## Open suggestions — awaiting lead decision
 
 - **(2027-01-01, from task 7 review)** The Back-to-partitioning
-  result summary in `disks.py` (~line 1239) still says "phase 2
-  (unlock, encrypted filesystems and mounts)" regardless of the
-  layout — same class of LUKS-text bug as the fixed intermediate
-  menu, but on the result screen. Not fixed (out of task 7 scope).
-  Lead decides whether to fix.
+  result summary in `disks.py` still says "phase 2 (unlock,
+  encrypted filesystems and mounts)" regardless of the layout —
+  same class of LUKS-text bug as the fixed intermediate menu, but
+  on the result screen. **RESOLVED (lead, 2027-01-01): fix
+  approved — task 13.**
 - **(2027-01-01)** Alignment interpretation: sections are rendered
-  at left margin 0 (always left). The lead's phrasing "the longer
-  lines are the more left aligned all get" could instead mean a
-  dynamic margin based on the widest line. Lead to confirm after
-  the live check.
+  at left margin 0 (always left). **RESOLVED (lead, 2027-01-01):
+  option (a) — margin 0, always left — confirmed; closed, no
+  change.**
 - **(2027-01-01, from task 6 review)** `_run_step` unknown-action
   fallback treats the action as Continue; "restart" would be the
-  safer default for the no-forward-unless-done rule. Pre-existing;
-  lead decides.
+  safer default for the no-forward-unless-done rule. Pre-existing.
+  **ON HOLD (lead, 2027-01-01: "we have to have that for the
+  moment"). Note: the lead understood this to be about placeholder
+  steps; the manager clarified it is a defensive default for
+  unrecognised action strings (unreachable with today's menus).
+  Lead may revisit.**
 - **(2027-01-01, from task 6 review)** Plain-text backend EOF spin:
   exhausted stdin loops on screens where quit is ignored
-  (pre-existing). Could treat EOF distinctly later.
+  (pre-existing). **RESOLVED (lead, 2027-01-01: fix approved —
+  task 13).**
 
 ## Deferred features — do NOT implement unless the lead asks
 
@@ -1144,6 +1153,70 @@ implemented until the lead agrees.
   (lead's literal condition: notice when both are not chosen for
   btrfs). Separate /tmp partition: **not offered** (lead confirmed).
   Implemented as task 11 below.
+
+### Round 4 — task 13: adaptive Back-to-partitioning summary +
+### plain-backend EOF abort
+
+- Status: **pushed** (2027-01-01) — awaiting the lead's live check.
+  Lead go-ahead given for both fixes ("1. yes do this." / "I guess we
+  could do what you propose"). Fresh max-3 loop.
+- Lead decisions (2027-01-01):
+  1. **Back-to-partitioning result summary** must adapt to the
+     layout, same pattern as the already-fixed intermediate menu:
+     encryption on → keep the current LUKS wording; encryption off →
+     no mention of LUKS/unlock (phase 2 in that case is only
+     mkdir/mount).
+  2. **Plain-backend EOF spin**: treating EOF as a hard abort is
+     approved ("we could do what you propose"). Exhausted stdin must
+     end the program cleanly instead of looping forever on screens
+     where quit is ignored.
+  3. Left-margin interpretation closed as matches intent (option a).
+  4. Unknown-action fallback: ON HOLD per lead (see Open
+     suggestions); not in task 13 scope.
+- Tasks:
+  1. disks.py: the "Back to partitioning" summary built in
+     `_execute_plan` becomes conditional on `layout.encrypt`
+     (encrypted: unchanged wording; unencrypted: phase 2 described
+     as mkdir/mount only, no LUKS/unlock text).
+  2. ui.py/wizard.py: plain backend signals EOF as a distinct,
+     clean abort (not "quit" that setup/finish screens ignore);
+     the wizard ends with a clear message and an appropriate exit
+     code. Curses backend behaviour unchanged; plain happy path
+     unchanged.
+  3. Tests: summary text per layout (encrypted mentions LUKS,
+     unencrypted does not); EOF on an exhausted-input plain backend
+     terminates on a quit-ignored screen (no spin); existing tests
+     adapted, none weakened.
+- Safety: display/backend behaviour only; nothing destructive; lead
+  live-checks after push.
+- Review verdict: **PASS** (2027-01-01, first attempt, reviewer
+  0a2c30db). Both fixes verified; reviewer additionally audited the
+  whole spin class (every while-True input loop goes through
+  show_menu; the only prompt() caller never retries on None) and
+  byte-compared the encrypted wording against HEAD (identical).
+  One NIT recorded: disks.py module docstring line 15 still says
+  "leaves LUKS containers unformatted" as a general statement —
+  accurate for the encrypted path, stale as a general claim; docs
+  pass later.
+- Manager final check: **passed** (2027-01-01) — diff inspected
+  directly; 316 tests OK; no __pycache__/state/logs artifacts;
+  unknown-action fallback untouched; AGENTS.md/README.md untouched
+  by the worker.
+- Implementation notes: disks.py `phase2_desc` conditional on
+  `layout.encrypt` (encrypted wording byte-identical to before;
+  unencrypted = "(mkdir/mount) did not run and executed was not
+  recorded."). ui.py adds `UIAborted` (exported); `PlainTextUI.
+  show_menu` raises it on EOFError; `prompt()` deliberately unchanged
+  (None is the established cancel signal for `_prompt_size_gib`).
+  wizard.py `run()` wraps `_run()` and catches UIAborted: save state,
+  print "Input ended (EOF): leaving the installer.", exit 1. Curses
+  backend untouched. Tests 311 → 316 (+5: 2 summary-per-layout,
+  2 UIAborted-raise, 1 wizard EOF-abort; bounded-EOF guards fail
+  fast on regression instead of hanging).
+- Live-check items for the lead: (a) `python3 install.py --plain <
+  /dev/null` exits immediately with the EOF message and rc 1;
+  (b) unencrypted layout Back-to-partitioning summary has no LUKS
+  wording; encrypted unchanged.
 
 ## Lessons learned
 

@@ -1811,6 +1811,58 @@ class TestExecution(unittest.TestCase):
                                      for line in ui.menus_seen[0][2]))
 
 
+class TestBackToPartitioningSummary(unittest.TestCase):
+    """Round 4 task 13: the Back-to-partitioning summary adapts to the
+    layout, same pattern as the intermediate menu."""
+
+    def _step(self):
+        return DisksStep(
+            disk_fetcher=lambda ctx: [make_disk()],
+            meminfo_reader=lambda: MEMINFO_16G,
+            swaps_reader=lambda: "")
+
+    def _back_result(self, *, encrypt: bool):
+        """Drive ``_execute_plan`` to the "Back to partitioning" choice.
+
+        The only menu ``_execute_plan`` shows itself is the intermediate
+        one; ``SEL(1)`` is "Back to partitioning".
+        """
+        disk = make_disk()
+        layout = default_layout(disk, parse_meminfo_kib(MEMINFO_16G))
+        layout.encrypt = encrypt
+        plan = build_plan(disk, layout)
+        state = State()
+        ui = FakeDisksUI([SEL(1)])
+        fake = FakeDisksRunner()
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_command", fake.run_command), \
+                unittest.mock.patch.object(runner, "capture_command", fake.capture_command):
+            return self._step()._execute_plan(
+                make_ctx(tmp, ui, state=state), disk, layout, plan)
+
+    def test_encrypted_layout_summary_mentions_luks_and_unlock(self):
+        result = self._back_result(encrypt=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.summary.startswith(
+            BACK_TO_PARTITIONING_SUMMARY))
+        self.assertIn("partitioned: true was recorded", result.summary)
+        self.assertIn("LUKS", result.summary)
+        self.assertIn("unlock", result.summary)
+
+    def test_unencrypted_layout_summary_has_no_luks_wording(self):
+        result = self._back_result(encrypt=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.summary.startswith(
+            BACK_TO_PARTITIONING_SUMMARY))
+        self.assertIn("partitioned: true was recorded", result.summary)
+        lowered = result.summary.lower()
+        self.assertNotIn("luks", lowered)
+        self.assertNotIn("unlock", lowered)
+        self.assertNotIn("encrypt", lowered)
+        # Phase 2 is described as mkdir/mount only.
+        self.assertIn("mkdir/mount", result.summary)
+
+
 class TestBtrfsSubvolumesPlan(unittest.TestCase):
     """Round 4 task 11: subvolume dance in the phase 2 command list.
 

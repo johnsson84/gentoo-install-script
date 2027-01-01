@@ -1,4 +1,5 @@
 import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gentoo_install import runner, state as st  # noqa: E402
 from gentoo_install.runner import RunResult  # noqa: E402
 from gentoo_install.steps import build_default_steps  # noqa: E402
-from gentoo_install.ui import MenuResult, QUIT_HINT  # noqa: E402
+from gentoo_install.ui import MenuResult, QUIT_HINT, PlainTextUI  # noqa: E402
 from gentoo_install.wizard import (  # noqa: E402
     SEPARATOR, Step, StepBack, StepContext, Wizard,
 )
@@ -81,6 +82,51 @@ def seeded_wizard(steps, ui, tmp, *, current_index=0, completed=(), data=None):
                            data=data or {}), state_path)
     return Wizard(steps, ui, state_path=state_path, log_dir=Path(tmp) / "logs",
                   dry_run=True)
+
+
+class TestEOFAbort(unittest.TestCase):
+    """Round 4 task 13: exhausted stdin on the plain backend must end the
+    program cleanly -- no screen can spin on it forever."""
+
+    class _BoundedEOF:
+        """Raises EOFError on every call; hard-fails past ``limit`` calls.
+
+        The call cap turns an EOF-spin regression into a test failure
+        instead of a hang.
+        """
+
+        def __init__(self, limit=20):
+            self.limit = limit
+            self.calls = 0
+
+        def __call__(self, _prompt):
+            self.calls += 1
+            if self.calls > self.limit:
+                raise AssertionError(
+                    f"input called {self.calls} times -- EOF spin")
+            raise EOFError()
+
+    def _wizard(self, tmp, steps=None):
+        bounded = self._BoundedEOF()
+        plain = PlainTextUI(input_func=bounded, print_func=lambda *a: None,
+                            size_func=lambda: (24, 80))
+        return Wizard(steps if steps is not None else [StubStep("a")],
+                      plain, state_path=Path(tmp) / "state.json",
+                      log_dir=Path(tmp) / "logs", dry_run=True), bounded
+
+    def test_run_returns_nonzero_with_clear_message_on_eof(self):
+        # Exhausted stdin (EOF on the first menu visit): run() must catch
+        # the abort, print a clear message and return non-zero -- and
+        # must NOT spin (the bounded-input guard would fail the test if
+        # any screen looped forever on EOF, e.g. the quit-ignored
+        # overview-confirmation or finish screens).
+        with tempfile.TemporaryDirectory() as tmp:
+            w, bounded = self._wizard(tmp)
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                rc = w.run()
+            self.assertNotEqual(rc, 0)
+            self.assertIn("Input ended (EOF)", buf.getvalue())
+            self.assertLessEqual(bounded.calls, 1)
 
 
 class TestNavigation(unittest.TestCase):

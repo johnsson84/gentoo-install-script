@@ -67,6 +67,19 @@ class MenuResult:
     index: int | None = None  # set when kind == "select"
 
 
+class UIAborted(Exception):
+    """Input ended unexpectedly (EOF) in a UI backend (Round 4 task 13).
+
+    The plain backend's menus re-show themselves on screens where quit
+    is ignored (``quit_hint`` set); a returned ``quit`` result there
+    would make exhausted stdin spin forever. Raising instead turns EOF
+    into a distinct, unignorable abort: :meth:`Wizard.run` catches it at
+    the top level, saves progress, prints a clear message and exits
+    non-zero. The curses backend never raises this -- its behaviour is
+    unchanged.
+    """
+
+
 def art_width(art_lines: tuple[str, ...] | list[str]) -> int:
     """Width the ASCII art needs: length of its longest line."""
     return max((len(line) for line in art_lines), default=0)
@@ -678,7 +691,10 @@ class PlainTextUI(BaseUI):
             try:
                 raw = self._input(f"Select [1-{len(items)}] (s=shell, q=quit, b=back): ").strip().lower()
             except EOFError:
-                return MenuResult(kind="quit")
+                # Round 4 task 13: EOF must not become a "quit" that the
+                # quit-ignored screens (quit_hint set) re-show forever;
+                # it is a clean, unignorable abort instead.
+                raise UIAborted from None
             if raw in ("s", "shell"):
                 return MenuResult(kind="shell")
             if raw in ("q", "quit"):
@@ -728,6 +744,7 @@ __all__ = [
     "QUIT_HINT",
     "SECTION_SEPARATOR",
     "TITLE_ART",
+    "UIAborted",
     "art_width",
     "build_ui",
     "compute_box_geometry",

@@ -1307,6 +1307,18 @@ class DisksStep(Step):
         choice = self._intermediate_menu(ctx, disk, phase2,
                                          encrypt=layout.encrypt)
         if choice == "back":
+            # Round 4 task 13: the phase 2 description adapts to the
+            # layout, same pattern as _intermediate_menu. Without
+            # encryption, phase 2 is only mkdir/mount -- the summary
+            # must not mention LUKS, unlock or encrypted filesystems.
+            if layout.encrypt:
+                phase2_desc = ("(unlock, encrypted filesystems and "
+                               "mounts) did not run and executed was "
+                               "not recorded; LUKS containers stay "
+                               "unformatted.")
+            else:
+                phase2_desc = ("(mkdir/mount) did not run and executed "
+                               "was not recorded.")
             return self._result(
                 ctx, returncode=1,
                 message="gentoo-install disks: phase 1 complete for "
@@ -1314,9 +1326,7 @@ class DisksStep(Step):
                 summary=(BACK_TO_PARTITIONING_SUMMARY + " Phase 1 "
                          f"completed for /dev/{disk.name} and "
                          "partitioned: true was recorded, but phase 2 "
-                         "(unlock, encrypted filesystems and mounts) "
-                         "did not run and executed was not recorded; "
-                         "LUKS containers stay unformatted."))
+                         f"{phase2_desc}"))
         # Phase boundary (task 5): the user chose "Mount now", so
         # phase 2 is about to start; recorded before its first command.
         self._log_marker(ctx, "=== phase boundary: phase 2 starting ===")

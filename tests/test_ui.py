@@ -284,6 +284,30 @@ class TestPlainTextUI(unittest.TestCase):
         u.show_menu(ui.TITLE_ART, ui.PLAIN_TITLE, ["Go"])
         self.assertIn(ui.TITLE_ART[0], u.output.getvalue())
 
+    def test_eof_aborts_without_spinning_on_quit_ignored_screen(self):
+        # Round 4 task 13 regression guard: with an input that exhausts
+        # (EOFError on every call), show_menu must raise promptly instead
+        # of re-showing the menu forever. The call cap below turns a
+        # spinning regression into a test failure, not a hang.
+        class BoundedEOF:
+            def __init__(self, limit=10):
+                self.limit = limit
+                self.calls = 0
+
+            def __call__(self, _prompt):
+                self.calls += 1
+                if self.calls > self.limit:
+                    raise AssertionError(
+                        f"input called {self.calls} times -- EOF spin")
+                raise EOFError()
+
+        bounded = BoundedEOF()
+        u = ui.PlainTextUI(input_func=bounded, print_func=lambda *a: None,
+                           size_func=lambda: (24, 80))
+        with self.assertRaises(ui.UIAborted):
+            u.show_menu((), "T", ["Only"], quit_hint=ui.QUIT_HINT)
+        self.assertEqual(bounded.calls, 1)
+
     def test_prompt_returns_answer_and_uses_default_on_empty(self):
         u = FakePlainUI(["4", ""])
         self.assertEqual(u.prompt("Size in GiB:"), "4")
@@ -292,6 +316,21 @@ class TestPlainTextUI(unittest.TestCase):
     def test_prompt_eof_returns_none(self):
         u = ui.PlainTextUI(input_func=lambda _p: (_ for _ in ()).throw(EOFError()))
         self.assertIsNone(u.prompt("Size:"))
+
+    def test_show_menu_eof_raises_uiaborted(self):
+        # Round 4 task 13: EOF on the plain backend is a clean, distinct
+        # abort (UIAborted), not a "quit" result -- on quit-ignored
+        # screens (quit_hint set) a returned quit would re-show forever.
+        eof_input = lambda _p: (_ for _ in ()).throw(EOFError())  # noqa: E731
+        u = ui.PlainTextUI(input_func=eof_input,
+                           print_func=lambda *a: None,
+                           size_func=lambda: (24, 80))
+        with self.assertRaises(ui.UIAborted):
+            u.show_menu((), "T", ["Only"], quit_hint=ui.QUIT_HINT)
+        # Also on screens where quit is honoured: EOF is never a
+        # user-chosen quit.
+        with self.assertRaises(ui.UIAborted):
+            u.show_menu((), "T", ["Only"])
 
     def test_show_result_success_and_failure(self):
         success = RunResult(command=["echo", "hi"], returncode=0,

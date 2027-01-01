@@ -46,7 +46,7 @@ from pathlib import Path
 
 from . import runner, state as state_module
 from .runner import RunResult
-from .ui import PLAIN_TITLE, QUIT_HINT, TITLE_ART, MenuResult
+from .ui import PLAIN_TITLE, QUIT_HINT, TITLE_ART, MenuResult, UIAborted
 
 SEPARATOR = "-------"
 
@@ -463,6 +463,22 @@ class Wizard:
             return "next"  # unknown action: treat as Continue
 
     def run(self) -> int:
+        """Run the wizard; returns the process exit code.
+
+        Round 4 task 13: an exhausted stdin on the plain backend raises
+        :class:`~gentoo_install.ui.UIAborted` from any menu -- including
+        the screens that deliberately ignore quit, which would otherwise
+        re-show forever. The abort is caught here (the top level): save
+        progress, print a clear message, exit non-zero.
+        """
+        try:
+            return self._run()
+        except UIAborted:
+            self._save()
+            print("Input ended (EOF): leaving the installer.")
+            return 1
+
+    def _run(self) -> int:
         first_overview = True
         while True:
             chosen = self._overview(show_reset=first_overview
