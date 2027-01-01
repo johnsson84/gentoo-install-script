@@ -26,10 +26,10 @@ A new manager session should be able to pick up from this file alone.
 - **Open questions:** none outstanding — the lead answered both
   (phase-boundary markers: implement + test = task 5; View log on
   finish screens: kept, finish-screen items defined in task 6).
-- **Next step:** tasks 5–7 **pushed** and live-checked by the lead
-  (menus/options good; LUKS fix verified). Task 8 (Finalize
-  confirmation screen structure) **pushed**, awaiting the lead's
-  live check. After confirmation: "The stage file" (Round 5). Open
+- **Next step:** tasks 5–8 **pushed**; tasks 5–7 live-checked by
+  the lead (good); task 8 live-checked — lead asked for two tweaks,
+  now task 9 (warning section + highlight/padding), coder starting.
+  After task 9's live check: "The stage file" (Round 5). Open
   suggestions recorded below (LUKS text in the Back-to-partitioning
   result summary; dynamic-vs-zero left margin; two pre-existing
   minors). **Reminders:** if encryption was used,
@@ -913,6 +913,31 @@ implemented until the lead agrees.
   screen).
 - Manager final check: **passed** (2027-01-01) — 287 tests OK;
   docs untouched by workers; artifacts cleaned; nothing destructive.
+
+### Round 4 — task 9: warning section + menu highlight/padding
+
+- Status: **finalised** (2027-01-01) — approved by the lead
+  ("just add another --------------------------"; highlight question
+  answered). Fresh max-3 loop.
+- Lead decisions (2027-01-01):
+  - The "Confirming WIPES…" warning on the Finalize confirmation
+    screen becomes its **own section** with its own `--------`
+    separator (three sections: prompt + layout summary, phase 1
+    commands, warning).
+  - Menu highlight: only the **item text** is reverse-highlighted;
+    the box padding stays in the normal attribute (the whole row is
+    no longer greyed).
+  - **Equal space left and right** of each menu item inside the box
+    (items centred; padding symmetric).
+- Tasks:
+  1. disks.py: warning as a third section on the confirmation
+     screen.
+  2. ui.py curses backend: reverse attr on the item text only;
+     symmetric padding (centred items) in the menu box.
+  3. Tests: three sections/separators on the confirmation screen;
+     highlight covers only the text; padding symmetric on both sides
+     of every row; existing tests adapted, none weakened.
+- Safety: display only; simulated; lead live-checks after push.
 
 ---
 
