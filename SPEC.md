@@ -60,13 +60,15 @@ A new manager session should be able to pick up from this file alone.
   work** (default xfs → no notice; each one-side-btrfs layout →
   notice; Back pre-selected; both-btrfs → subvolumes, no notice).
 - **Current round:** Round 5 ("The stage file") — main implementation
-  live-check partially done (make.conf confirmed; chronyd/re-extract/
-  log items led to **task 15**, see below). Task 15 (chronyd server
-  arg + UTC note, re-extraction guard per lead's model, log clutter
-  fix) — **implemented, reviewer PASS first attempt (1 main, 0 fix
-  attempts), manager final check passed, pushed to `dev`, AWAITING
-  the lead's live check** (2027-01-02). Suite: 406 tests.
-- **Next step after task 15 is live-confirmed:** WAIT for the lead's
+  live-checked by the lead (time OK, log OK, graceful failure OK);
+  his live check produced **task 16** (download lock, delete-item
+  removal, resume path — lead's rule set confirmed 2027-01-02).
+  Task 16 — **implemented, reviewer found 1 MAJOR (F1: resume
+  clobbered the persisted stage_file), fix attempt 1 resolved it,
+  re-review PASS (1 main + 1 fix attempt), manager final check
+  passed, pushed to `dev`, AWAITING the lead's live check**
+  (2027-01-02). Suite: 415 tests.
+- **Next step after task 16 is live-confirmed:** WAIT for the lead's
   next chapter write-up (he reads the handbook and proposes; manager
   checks + discusses; coder only on explicit go-ahead).
 - ~~WAIT for the lead's reply about the next chapter — he is reading the
@@ -1473,6 +1475,99 @@ implemented until the lead agrees.
      (size + duration).
   4. The two cosmetic NITs above — glance at them; if they bother
      you they become part of the next task (not started unprompted).
+- Lead live-check results for task 15 (2027-01-02):
+  - (1) CONFIRMED: correct time against UTC; the lead accepts the
+    UTC display resolving later via /etc/localtime in "Configuring
+    the system" (manager confirmed: that round writes /etc/timezone
+    + the localtime link per the handbook).
+  - (3) CONFIRMED: the step log is clean now.
+  - (4) CONFIRMED (old item): deleting the stage file via shell
+    before extracting gives the graceful "corrupt or incomplete"
+    error with a retry that restarts the step.
+  - (2) PARTIAL + NEW REQUIREMENT (lead): the extract guard works,
+    BUT he also wants downloads blocked in the same state — "Only
+    one download and extract per prepare disks step." RESOLVED into
+    **task 16** below after discussion (lead confirmed the rule set:
+    "Yes this seems about right. Start the next task").
+
+### Round 5 — task 16: download lock, delete-item removal, resume path
+
+- Status: **pushed to `dev`, awaiting the lead's live check** — lead
+  go-ahead given ("Yes this seems about right. Start the next task",
+  2027-01-02). Fresh max-3 loop used: **1 main + 1 fix attempt**.
+- Lead decision (2027-01-02, confirmed rule set): one prepare-disks
+  cycle = exactly one download + one extraction. The variant choice is
+  locked per cycle; changing it (openrc <-> desktop-openrc) requires
+  re-running Prepare the disks (lead: fine this early; also avoids the
+  tar superset/subset hazard he identified — desktop-over-openrc is
+  safe, openrc-over-desktop would leave a mixed tree).
+- Scope (6 items):
+  1. **Download lock:** a persisted `downloaded` flag in the stage
+     state, set on the first SUCCESSFUL download completion (auto path
+     and manual-links path when exactly one file is found). Failed
+     downloads do NOT set it (retry stays possible); dry-run sets
+     nothing. While set, window A hides both download paths, the
+     variant toggle and the mirror cycle, and shows a guidance note
+     (one download+extract per Prepare-the-disks run; re-run Prepare
+     the disks to change the variant/start over).
+  2. **Extract lock:** unchanged (task 15).
+  3. **"Delete stage file and download a new" removed entirely**
+     (lead: pointless under the new rule) — item gone from the
+     post-download window in ALL states; the dead handler goes with
+     it. Post-window menu: 3 items unguarded [Extract, Shell, Back],
+     2 guarded [Shell, Back].
+  4. **Resume path (manager addition, lead-approved):** flags are
+     monotonic (extracted implies downloaded). Guarded window A offers
+     ONE context-appropriate "Continue" item: -> post-download window
+     when downloaded but not extracted; -> window B (make.conf) when
+     extracted but make.conf not written; no Continue item when the
+     step is complete. This fixes the resume dead-end (extract -> quit
+     before make.conf -> restart could never complete the step).
+  5. **Wording fix:** the extract-failure summary currently advises
+     "delete it and download a new one, then retry" — false under the
+     new rule; it must guide to re-running Prepare the disks instead.
+  6. **Disks clearing:** the disks step's cross-step write clears BOTH
+     flags on every successful completion path (default + manual),
+     not on failure paths (extend task 15's mechanism, documented).
+- Test obligations: flag lifecycle (set on auto/manual success, not on
+  failure, not on dry-run); window A guarded states per flag state;
+  menu-shape adaptations (post window 4->3 / 3->2 items; these are
+  spec changes, not weakenings); disks clears both flags; extract
+  failure wording; §8 real-backend render test for the guarded window
+  A (long guidance text); suite green.
+- Acceptance: suite green (record count); no artifacts; diff limited to
+  stage.py, disks.py (+ runner.py only if truly needed) and tests.
+- Worker cycle (2027-01-02):
+  - Coder (session `1ce4229d`, archived after commit): implemented
+    all six scope items. Suite **406 → 415** (+11 new, -2 deleted
+    with the removed feature), all passing.
+  - Reviewer (session `d58e39c6`, archived after commit): first pass
+    found **F1 (MAJOR)** — the step-entry seed rebuilt `stage_state`
+    with `stage_file: None`, clobbering the persisted filename, so
+    the new "downloaded, not extracted" resume state could not extract
+    (defensive branch reached; false dry-run text in a real run).
+    Fix attempt 1 (coder `5525ccf7`, archived after commit): seed
+    `stage_file` from persisted state (`_prior_stage_file`), truthful
+    three-way post-window name line, end-to-end resume test; N2 folded
+    in (unused alias removed, stale comment fixed). Re-review (same
+    session): **F1 RESOLVED, N2 RESOLVED, no new findings, overall
+    PASS — nothing open.** N3 (dry-run after a real run shows the
+    guarded window A) remains a recorded observation only — correct
+    state reflection, dry-run sets nothing.
+- Manager final check: **passed** (2027-01-02) — diff limited to the
+  expected files; 415 tests OK; no artifacts; F1 fix spot-checked
+  (stage.py:445 seed, :552 accessor, :1029 defensive branch; alias
+  gone from disks.py).
+- Live-check items for the lead (task 16):
+  1. Download lock: after the first successful download, window A is
+     guarded (no download paths/variant/mirror; guidance note +
+     Continue). A FAILED download does not lock (retry stays open).
+  2. Re-run Prepare the disks (successful completion) -> fresh cycle:
+     download offered again, new variant choice allowed.
+  3. **The F1 resume scenario (reviewer's key one): download -> quit
+     before extracting -> restart -> Continue -> the post window must
+     show the REAL filename and extraction must proceed.**
+  4. make.conf flow and log cleanliness unchanged (regression glance).
 
 ### Round 4 — task 13: adaptive Back-to-partitioning summary +
 ### plain-backend EOF abort

@@ -544,9 +544,11 @@ class TestExtractionGuard(QuietTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = State()
             # Window A: download; post: extract; window B: Back -> post
-            # (guarded now); guarded post: Back -> window A; Back.
+            # (guarded now, 2 items); guarded post: SEL(1)=Back -> window
+            # A (GUARDED since the download succeeded, task 16); guarded
+            # window A: SEL(2)=Back.
             ui = FakeStageUI([SEL(2), SEL(0), MenuResult("back"),
-                              SEL(2), SEL(5)])
+                              SEL(1), SEL(2)])
             fake = FakeStageRunner(create_files=True)
             step, _urls = make_step(tmp)
             with unittest.mock.patch.object(runner, "run_command",
@@ -554,49 +556,69 @@ class TestExtractionGuard(QuietTestCase):
                 with self.assertRaises(StepBack):
                     step.run(make_ctx(tmp, ui, state=state))
             self.assertEqual(state.data["stage"]["extracted"], True)
+            # Task 16: the download lock is set with the extraction.
+            self.assertEqual(state.data["stage"]["downloaded"], True)
             posts = [entry for entry in ui.menus_seen
                      if entry[0] == "Stage file downloaded"]
             self.assertEqual(len(posts), 2)
             # The first visit offers extraction ... the guarded revisit
-            # does not, and shows the guidance line instead.
+            # does not, and shows the guidance line instead. Task 16:
+            # the guarded post window has 2 items -- the delete item is
+            # gone everywhere.
             self.assertEqual(posts[0][1][0], "Extract stage file")
             self.assertNotIn(stage_mod.EXTRACTION_GUARD_NOTE, posts[0][2])
-            self.assertEqual(
-                posts[1][1],
-                ["Delete stage file and download a new",
-                 "Shell escape", "Back"])
+            self.assertEqual(posts[1][1], ["Shell escape", "Back"])
             self.assertIn(stage_mod.EXTRACTION_GUARD_NOTE, posts[1][2])
 
     def test_guard_inherited_from_persisted_state_on_re_entry(self):
         # A previous stage run left extracted: true (e.g. the installer
-        # was restarted); the post-download window is guarded from its
-        # first visit, before anything is extracted in this run.
+        # was restarted); BOTH guards are active from the first visit --
+        # window A is guarded (task 16, monotonic seeding: extracted
+        # implies downloaded) and the post-download window is guarded.
+        # Nothing is downloaded or extracted in this run.
         with tempfile.TemporaryDirectory() as tmp:
             state = State()
             state.data["stage"] = {"variant": "openrc", "extracted": True,
                                    "stage_file": None,
                                    "make_conf_written": False}
-            ui = FakeStageUI([SEL(2), SEL(2), SEL(5)])
+            # Guarded window A [Continue, Shell, Back]: SEL(0)=Continue
+            # -> window B (extracted, make.conf pending): Back ->
+            # guarded post [Shell, Back]: SEL(1)=Back -> guarded window
+            # A: SEL(2)=Back -> StepBack.
+            ui = FakeStageUI([SEL(0), MenuResult("back"), SEL(1), SEL(2)])
             fake = FakeStageRunner(create_files=True)
             step, _urls = make_step(tmp)
             with unittest.mock.patch.object(runner, "run_command",
                                            fake.run_command):
                 with self.assertRaises(StepBack):
                     step.run(make_ctx(tmp, ui, state=state))
+            window_a = ui.menus_seen[0]
+            self.assertEqual(window_a[1], ["Continue", "Shell escape",
+                                           "Back"])
+            self.assertIn(stage_mod.DOWNLOAD_GUARD_NOTE,
+                          sections_text(window_a))
             post = next(entry for entry in ui.menus_seen
                         if entry[0] == "Stage file downloaded")
             self.assertNotIn("Extract stage file", post[1])
             self.assertIn(stage_mod.EXTRACTION_GUARD_NOTE, post[2])
+            # F1: a real run never shows the dry-run notice, even when
+            # the persisted state records no stage-file name.
+            self.assertNotIn("[dry-run]", "\n".join(post[2]))
             # tar never ran: the guard suppressed the offer.
             self.assertIsNone(fake.find("tar"))
-            # The flag survives the run untouched.
+            # The flags survive the run untouched (downloaded was seeded
+            # from extracted -- the monotonic rule, task 16).
             self.assertEqual(state.data["stage"]["extracted"], True)
+            self.assertEqual(state.data["stage"]["downloaded"], True)
 
     def test_no_extract_item_when_state_has_no_flag(self):
-        # Baseline menu shape: a fresh state offers extraction (4 items).
-        # Unguarded post window: index 3 is Back (index 0 is Extract).
+        # Baseline menu shape (task 16): a fresh state offers extraction
+        # and the post window has 3 items [Extract, Shell, Back] -- the
+        # delete item is gone. After the download succeeded, window A
+        # re-enters GUARDED (3 items [Continue, Shell, Back]); both
+        # Backs are index 2.
         with tempfile.TemporaryDirectory() as tmp:
-            ui = FakeStageUI([SEL(2), SEL(3), SEL(5)])
+            ui = FakeStageUI([SEL(2), SEL(2), SEL(2)])
             fake = FakeStageRunner(create_files=True)
             step, _urls = make_step(tmp)
             with unittest.mock.patch.object(runner, "run_command",
@@ -607,9 +629,244 @@ class TestExtractionGuard(QuietTestCase):
                         if entry[0] == "Stage file downloaded")
             self.assertEqual(post[1], [
                 "Extract stage file",
-                "Delete stage file and download a new",
                 "Shell escape", "Back"])
             self.assertNotIn(stage_mod.EXTRACTION_GUARD_NOTE, post[2])
+
+
+class TestDownloadGuard(QuietTestCase):
+    """Task 16: ONE Prepare-the-disks cycle = one download + one extract.
+
+    The ``downloaded`` flag is set only on a SUCCESSFUL download (auto
+    path, or the manual-links path with exactly one file); failed
+    downloads and dry-run set nothing; the flag is seeded from persisted
+    state (monotonic: extracted implies downloaded) and locks window A.
+    """
+
+    def _drive(self, tmp, menus, *, dry_run=False, rc=None, files=(),
+               state=None):
+        for name in files:
+            (Path(tmp) / name).write_text("x")
+        ui = FakeStageUI(menus)
+        fake = FakeStageRunner(rc=rc, create_files=True)
+        step, _urls = make_step(tmp)
+        with unittest.mock.patch.object(runner, "run_command",
+                                       fake.run_command), \
+                unittest.mock.patch.object(
+                    shutil, "which", lambda name: f"/usr/bin/{name}"):
+            try:
+                result = step.run(make_ctx(tmp, ui, dry_run=dry_run,
+                                           state=state))
+            except StepBack:
+                result = None  # a guarded window A Back ends the run
+        return ui, fake, result
+
+    # -- flag lifecycle -------------------------------------------------
+
+    def test_auto_download_success_sets_downloaded_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State()
+            # Window A: download; post: extract; window B: write -> done.
+            _ui, _fake, result = self._drive(
+                tmp, [SEL(2), SEL(0), SEL(0)], state=state)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(state.data["stage"]["downloaded"], True)
+
+    def test_manual_success_sets_downloaded_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State()
+            # Window A: manual; instructions: open; post: extract; B: write.
+            _ui, _fake, result = self._drive(
+                tmp, [SEL(3), SEL(0), SEL(0), SEL(0)], state=state,
+                files=["stage3-amd64-openrc-20261231T001550Z.tar.xz"])
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(state.data["stage"]["downloaded"], True)
+
+    def test_failed_download_does_not_set_the_flag(self):
+        # The retry must stay possible: a failed wget leaves the flag off,
+        # so window A still offers the download paths.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State()
+            _ui, _fake, result = self._drive(
+                tmp, [SEL(2)], state=state, rc={"wget": 8})
+            self.assertEqual(result.returncode, 8)
+            self.assertFalse(state.data["stage"]["downloaded"])
+
+    def test_failed_manual_paths_do_not_set_the_flag(self):
+        # "none" and "several" are failures: no flag, retry stays open.
+        for files in ([], ["stage3-amd64-openrc-a.tar.xz",
+                           "stage3-amd64-openrc-b.tar.xz"]):
+            with tempfile.TemporaryDirectory() as tmp, \
+                    self.subTest(files=files):
+                state = State()
+                _ui, _fake, result = self._drive(
+                    tmp, [SEL(3), SEL(0)], state=state, files=files)
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(state.data["stage"]["downloaded"])
+
+    def test_dry_run_sets_no_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State()
+            ui, _fake, result = self._drive(
+                tmp, [SEL(2), SEL(0), SEL(0)], state=state, dry_run=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertFalse(state.data["stage"]["downloaded"])
+            self.assertFalse(state.data["stage"]["extracted"])
+            self.assertFalse(state.data["stage"]["make_conf_written"])
+            # F1 gate: the dry-run notice stays dry-run-only -- in a
+            # dry-run the post window still shows it (nothing was really
+            # downloaded), while real runs never show it (F1 fix).
+            post = next(entry for entry in ui.menus_seen
+                        if entry[0] == "Stage file downloaded")
+            self.assertIn("[dry-run] no stage file was downloaded "
+                          "(dry-run).", post[2])
+
+    # -- seeding on step entry (restart) ----------------------------------
+
+    def test_persisted_downloaded_flag_locks_window_a_on_entry(self):
+        # Restart after a successful download: window A is guarded from
+        # its first visit -- no download paths, no variant/mirror items,
+        # the guidance note shows, and no pointer file is fetched (the
+        # variant choice is locked per cycle).
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State()
+            state.data["stage"] = {"downloaded": True, "extracted": False,
+                                   "make_conf_written": False}
+            ui = FakeStageUI([SEL(2)])  # guarded window A: Back -> StepBack
+            step, urls = make_step(tmp)
+            with unittest.mock.patch.object(runner, "run_command",
+                                           FakeStageRunner().run_command):
+                with self.assertRaises(StepBack):
+                    step.run(make_ctx(tmp, ui, state=state))
+            self.assertEqual(urls, [])  # guarded mode fetches no pointer
+            self.assertEqual(ui.menus_seen[0][1],
+                             ["Continue", "Shell escape", "Back"])
+            self.assertIn(stage_mod.DOWNLOAD_GUARD_NOTE,
+                          sections_text(ui.menus_seen[0]))
+
+    def test_extracted_only_state_seeds_downloaded(self):
+        # Monotonic rule: a persisted state with only extracted: true
+        # (e.g. written before task 16) still seeds the download lock.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State()
+            state.data["stage"] = {"extracted": True}
+            ui = FakeStageUI([SEL(2)])  # guarded window A: Back
+            step, _urls = make_step(tmp)
+            with unittest.mock.patch.object(runner, "run_command",
+                                           FakeStageRunner().run_command):
+                with self.assertRaises(StepBack):
+                    step.run(make_ctx(tmp, ui, state=state))
+            self.assertEqual(ui.menus_seen[0][1],
+                             ["Continue", "Shell escape", "Back"])
+            self.assertEqual(state.data["stage"]["downloaded"], True)
+
+    # -- guarded window A states and the resume path -------------------------
+
+    def test_continue_goes_to_post_window_when_not_extracted(self):
+        # End-to-end resume (F1): restart after a successful download.
+        # The persisted stage_file must survive step entry, the post
+        # window must show the REAL name (never the dry-run notice in a
+        # real run), and "Extract stage file" must proceed with the real
+        # filename (the fake runner receives the tar argv with it).
+        name = "stage3-amd64-openrc-20261231T001550Z.tar.xz"
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State()
+            state.data["stage"] = {"downloaded": True, "extracted": False,
+                                   "make_conf_written": False,
+                                   "stage_file": name}
+            # Guarded window A: SEL(0)=Continue -> unguarded post
+            # [Extract, Shell, Back]: SEL(0)=Extract (tar, rc 0) ->
+            # window B: Back -> guarded post [Shell, Back]: SEL(1)=Back
+            # -> guarded window A: SEL(2)=Back -> StepBack.
+            ui, fake, _result = self._drive(
+                tmp, [SEL(0), SEL(0), MenuResult("back"), SEL(1), SEL(2)],
+                state=state)
+            self.assertEqual(ui.menus_seen[0][1],
+                             ["Continue", "Shell escape", "Back"])
+            # The download paths, variant toggle and mirror cycle are gone.
+            for _title, items, _info, _sel, _secs, _hint in ui.menus_seen:
+                self.assertNotIn("Download stage file", items)
+                self.assertNotIn("Do it manually (links)", items)
+                self.assertNotIn("Delete stage file and download a new",
+                                 items)
+                self.assertFalse(any(item.startswith("Stage variant")
+                                     for item in items))
+                self.assertFalse(any(item.startswith("Mirror:")
+                                     for item in items))
+            post = next(entry for entry in ui.menus_seen
+                        if entry[0] == "Stage file downloaded")
+            self.assertEqual(post[1][0], "Extract stage file")
+            # F1: the REAL filename is shown, and the dry-run notice
+            # never appears in a real run.
+            self.assertIn(f"Stage file: {name}", post[2])
+            self.assertIn(f"tar xpvf {tmp}/{name}", "\n".join(post[2]))
+            self.assertNotIn("[dry-run]", "\n".join(post[2]))
+            # Extraction proceeds with the real name: tar gets the real
+            # argv; nothing was downloaded in this run.
+            tar_cmd = fake.find("tar")
+            self.assertIsNotNone(tar_cmd)
+            self.assertEqual(tar_cmd[0][2], str(Path(tmp) / name))
+            self.assertEqual(tar_cmd[0][-1], str(Path(tmp)))
+            self.assertIsNone(fake.find("wget"))
+            self.assertEqual(state.data["stage"]["extracted"], True)
+
+    def test_continue_goes_to_window_b_when_extracted_not_written(self):
+        # The resume dead-end fix (task 16): extract -> quit before
+        # make.conf -> restart -> Continue must land in window B.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State()
+            state.data["stage"] = {"downloaded": True, "extracted": True,
+                                   "make_conf_written": False}
+            # Guarded window A: SEL(0)=Continue -> window B: Back ->
+            # guarded post [Shell, Back]: SEL(1)=Back -> window A: SEL(2).
+            ui, fake, _result = self._drive(
+                tmp, [SEL(0), MenuResult("back"), SEL(1), SEL(2)],
+                state=state)
+            self.assertEqual(ui.menus_seen[0][1],
+                             ["Continue", "Shell escape", "Back"])
+            win_b = next(entry for entry in ui.menus_seen
+                         if entry[0] == "make.conf")
+            self.assertEqual(win_b[1][0], "Write make.conf")
+            # Window B was reached directly: no extraction ran, nothing
+            # was written (the user quits at Back).
+            self.assertIsNone(fake.find("tar"))
+            self.assertFalse((Path(tmp) / "etc" / "portage"
+                             / "make.conf").exists())
+
+    def test_no_continue_item_when_the_step_is_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State()
+            state.data["stage"] = {"downloaded": True, "extracted": True,
+                                   "make_conf_written": True}
+            # Guarded window A [Shell escape, Back]: SEL(1)=Back.
+            ui, _fake, _result = self._drive(tmp, [SEL(1)], state=state)
+            self.assertEqual(ui.menus_seen[0][1], ["Shell escape", "Back"])
+
+    def test_delete_item_absent_from_every_menu(self):
+        # Task 16: the delete item is gone in ALL states, guarded or not.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State()
+            # Full cycle: download -> extract -> window B: Back ->
+            # guarded post -> window A (guarded): Back.
+            ui, _fake, _result = self._drive(
+                tmp, [SEL(2), SEL(0), MenuResult("back"), SEL(1), SEL(2)],
+                state=state)
+            shapes = [items for _t, items, _i, _s, _secs, _h
+                      in ui.menus_seen]
+            self.assertEqual(shapes[0], [
+                "Stage variant: desktop-openrc [default]",
+                "Mirror: Sweden/Europe — "
+                "https://ftp.lysator.liu.se/gentoo/ [default]",
+                "Download stage file",
+                "Do it manually (links)",
+                "Shell escape", "Back"])
+            posts = [items for _t, items, _i, _s, _secs, _h
+                     in ui.menus_seen if _t == "Stage file downloaded"]
+            self.assertEqual(posts[0], ["Extract stage file",
+                                        "Shell escape", "Back"])
+            self.assertEqual(posts[1], ["Shell escape", "Back"])
+            for items in shapes:
+                self.assertNotIn("Delete stage file and download a new",
+                                 items)
 
 
 class TestWindowA(QuietTestCase):
@@ -1005,37 +1262,15 @@ class TestPostDownloadWindow(QuietTestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("tar", result.summary)
             self.assertIn("exit code 2", result.summary)
+            # Task 16 wording: the summary guides to re-running "Preparing
+            # the disks" -- never to deleting the file and re-downloading.
+            self.assertIn("Preparing the disks", result.summary)
+            self.assertNotIn("download a new", result.summary)
 
-    def test_delete_removes_file_and_returns_to_window_a(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            state = State()
-            # Window A: download; post: delete -> window A; Back -> StepBack.
-            step, _urls = make_step(tmp)
-            fake = FakeStageRunner(create_files=True)
-            ui = FakeStageUI([SEL(2), SEL(1), SEL(5)])
-            with unittest.mock.patch.object(runner, "run_command",
-                                           fake.run_command):
-                with self.assertRaises(StepBack):
-                    step.run(make_ctx(tmp, ui, state=state))
-            # The download created the file (fake runner); delete removed it.
-            self.assertEqual(find_stage_files(tmp), [])
-            self.assertIsNone(state.data["stage"]["stage_file"])
-            # No tar ever ran; the flow returned to window A and Back ended it.
-            self.assertIsNone(fake.find("tar"))
-
-    def test_delete_dry_run_removes_nothing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "stage3-amd64-openrc-x.tar.xz").write_text("x")
-            step, _urls = make_step(tmp)
-            fake = FakeStageRunner(create_files=True)
-            ui = FakeStageUI([SEL(2), SEL(1), SEL(5)])
-            with unittest.mock.patch.object(runner, "run_command",
-                                           fake.run_command):
-                with self.assertRaises(StepBack):
-                    step.run(make_ctx(tmp, ui, dry_run=True))
-            # The pre-existing file is untouched in dry-run.
-            self.assertEqual(find_stage_files(tmp),
-                             ["stage3-amd64-openrc-x.tar.xz"])
+    # Task 16: the "Delete stage file and download a new" item and its
+    # handler were REMOVED entirely (lead: pointless under the
+    # one-download + one-extraction rule); the two delete-flow tests
+    # that lived here went with them.
 
 
 class TestWindowB(QuietTestCase):
@@ -1107,13 +1342,14 @@ class TestWindowB(QuietTestCase):
     def test_window_b_back_returns_to_post_download_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             # Window A: download; post: extract; B: Back -> post (now
-            # GUARDED: "Extract stage file" is gone, task 15); guarded
-            # post: Back -> window A; Back -> StepBack. No make.conf
-            # written.
+            # GUARDED, task 15: "Extract stage file" is gone, 2 items);
+            # guarded post: SEL(1)=Back -> window A (GUARDED, task 16:
+            # [Continue, Shell, Back]); SEL(2)=Back -> StepBack. No
+            # make.conf written.
             step, _urls = make_step(tmp)
             fake = FakeStageRunner(create_files=True)
             ui = FakeStageUI([SEL(2), SEL(0), MenuResult("back"),
-                              SEL(2), SEL(5)])
+                              SEL(1), SEL(2)])
             with unittest.mock.patch.object(runner, "run_command",
                                            fake.run_command):
                 with self.assertRaises(StepBack):
@@ -1245,29 +1481,39 @@ class TestStageCursesRendering(QuietTestCase):
         # No mid-word break: "stage3-*.tar.xz" appears intact somewhere.
         self.assertTrue(any("stage3-*.tar.xz" in t for t in texts))
 
-    def test_guarded_post_download_window_renders(self):
-        # Task 15 + AGENTS.md §8: the guarded post-download window
-        # renders the guidance line (word-wrapped, never dropped) and
-        # its 3-item menu; "Extract stage file" is NOT offered.
-        keys = ([_curses.KEY_DOWN] * 2 + [ord("\n")]   # window A: download
-                + [_curses.KEY_DOWN] * 2 + [ord("\n")]  # guarded post: Back
-                + [ord("b")])                            # window A: Back
+    def test_guarded_window_a_renders_long_guidance(self):
+        # Task 16 + AGENTS.md §8: the GUARDED window A (downloaded flag
+        # set) renders the long DOWNLOAD_GUARD_NOTE guidance text --
+        # word-wrapped, never dropped (the task-11/12 failure mode) --
+        # with its [Continue, Shell escape, Back] menu; the guarded
+        # post-download window behind it renders EXTRACTION_GUARD_NOTE
+        # and its 2-item menu; the delete item is gone.
+        keys = [ord("\n"),  # guarded window A: Continue (pre-selected)
+                ord("b"),   # window B (resume path): Back
+                ord("b"),   # guarded post window: Back
+                ord("b")]   # guarded window A again: Back -> StepBack
         state = State()
-        state.data["stage"] = {"extracted": True}
+        state.data["stage"] = {"downloaded": True, "extracted": True,
+                               "make_conf_written": False}
         with tempfile.TemporaryDirectory() as tmp:
             calls = self._drive(tmp, keys, state=state)
         texts = [c[2] for c in calls]
         drawn = "\n".join(texts)
-        # Every word of the guidance line survives the wrap: nothing was
-        # silently dropped (the task 11/12 failure mode).
-        for word in ("already", "extracted.", "To", "extract",
-                     "again,", "re-run", "'Preparing", "disks'",
+        # Every word of the download-lock guidance survives the wrap.
+        for word in ("already", "downloaded.", "One", "download",
+                     "extraction", "per", "'Preparing", "disks'.",
+                     "variant", "start", "over,"):
+            self.assertIn(word, drawn)
+        # The extraction guard of the guarded post window renders too.
+        for word in ("extracted.", "To", "extract", "again,",
                      "fresh", "/mnt/gentoo."):
             self.assertIn(word, drawn)
-        # The extraction item is absent; the guarded menu is drawn.
+        # The menu box is drawn; the removed items are absent.
+        self.assertTrue(any(t.startswith("\u2554") for t in texts))
         self.assertFalse(any("Extract stage file" in t for t in texts))
-        self.assertTrue(any("Delete stage file and download a new" in t
-                            for t in texts))
+        self.assertFalse(any("Delete stage file" in t for t in texts))
+        self.assertFalse(any("Download stage file" in t for t in texts))
+        self.assertFalse(any("Do it manually (links)" in t for t in texts))
 
     def test_window_b_info_section_renders(self):
         from gentoo_install import ui as ui_mod

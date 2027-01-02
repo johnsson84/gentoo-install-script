@@ -26,11 +26,14 @@ filename warns but may be continued -- lead-approved).
 
 The post-download window offers the handbook extraction command
 (``tar xpvf ... --xattrs-include='*.*' --numeric-owner -C
-/mnt/gentoo``) or deleting the archive to start over. Extraction is
-offered once per fresh ``/mnt/gentoo`` (lead's model, task 15): a
-successful extraction sets the ``extracted`` state flag and the window
-then only offers re-running "Preparing the disks" (which clears the
-flag) to extract again. Setup window B
+/mnt/gentoo``). ONE Prepare-the-disks cycle = exactly one download +
+one extraction (lead-approved rule, task 16): a successful download
+sets the persisted ``downloaded`` flag and a successful extraction sets
+``extracted``. While the download flag is set, setup window A hides the
+download paths, the variant toggle and the mirror cycle, and shows the
+guidance note (:data:`DOWNLOAD_GUARD_NOTE`) with one context-appropriate
+"Continue" item (resume path). Both flags are cleared by the disks step
+on successful completion (cross-step write, see disks.py). Setup window B
 shows the computed :make.conf values and writes them **in place**
 (:func:`edit_makeconf`): ``COMMON_FLAGS`` gets ``-march=native``,
 ``MAKEOPTS`` is set to the lead-approved value (:func:`makeopts_value`:
@@ -40,7 +43,8 @@ absent. Writing make.conf finishes the step (rc 0), which unlocks
 "Installing base system".
 
 Choices are recorded for resume in ``state.data["stage"]`` (variant,
-mirror base URL, stage filename, make.conf written). ``--dry-run``
+mirror base URL, stage filename, make.conf written, the ``downloaded``
+and ``extracted`` cycle flags). ``--dry-run``
 appends the established notices and executes NOTHING: no chronyd, no
 downloads, no tar, no make.conf write.
 
@@ -101,6 +105,16 @@ UTC_NOTE = ("Note: the live image runs UTC; the installed system's "
 EXTRACTION_GUARD_NOTE = (
     "The stage file was already extracted. To extract again, re-run "
     "'Preparing the disks' -- it recreates a fresh /mnt/gentoo."
+)
+# Guidance note of the guarded window A (task 16): once the stage file
+# has been downloaded, the download paths, the variant toggle and the
+# mirror cycle are hidden -- one download and one extraction per
+# Prepare-the-disks run.
+DOWNLOAD_GUARD_NOTE = (
+    "The stage file for this /mnt/gentoo has already been downloaded. "
+    "One download and one extraction per 'Preparing the disks' run -- "
+    "to change the stage variant or start over, re-run 'Preparing the "
+    "disks'."
 )
 LINKS_URL = "https://www.gentoo.org/downloads/mirrors/"
 STAGE_GLOB = "stage3-*.tar.xz"
@@ -421,15 +435,27 @@ class StageFileStep(Step):
         selection = {"variant": DEFAULT_VARIANT, "mirror": 0}
         stage_state: dict = {"variant": DEFAULT_VARIANT,
                              "mirror_base": MIRRORS[0][1],
-                             "stage_file": None,
-                             "make_conf_written": False,
-                             # Lead's model (task 15): extraction is
-                             # offered once per fresh /mnt/gentoo. The
-                             # flag is inherited from any earlier run of
-                             # this step (so the guard survives step
-                             # re-entry) and cleared by the disks step
-                             # on successful completion.
-                             "extracted": self._prior_extracted(ctx)}
+                             # The stage-file NAME is inherited from any
+                             # earlier run of this step (same mechanism
+                             # as the flags below), so the resume path
+                             # (guarded window A -> Continue -> post-
+                             # download window) can see the archive that
+                             # is already on disk instead of losing its
+                             # name at every step entry.
+                             "stage_file": self._prior_stage_file(ctx),
+                             "make_conf_written":
+                                 self._prior_make_conf_written(ctx),
+                             # Lead-approved rule (task 16): ONE
+                             # Prepare-the-disks cycle = exactly one
+                             # download + one extraction. Both flags are
+                             # inherited from any earlier run of this
+                             # step (so the guards survive step re-entry
+                             # and the resume path works across restarts)
+                             # and cleared by the disks step on successful
+                             # completion. They are monotonic: an
+                             # extracted cycle is always a downloaded one.
+                             "extracted": self._prior_extracted(ctx),
+                             "downloaded": self._prior_downloaded(ctx)}
         self._record_state(ctx, stage_state)
         window = "A"
         while True:
@@ -441,6 +467,15 @@ class StageFileStep(Step):
                     if failure is not None:
                         return failure
                     window = "post"
+                elif action == "continue":
+                    # Resume path (task 16): the guarded window A offers
+                    # ONE context-appropriate Continue item; the flags
+                    # decide where it leads.
+                    if stage_state.get("extracted") \
+                            and not stage_state.get("make_conf_written"):
+                        window = "B"
+                    else:
+                        window = "post"
                 else:  # "manual"
                     outcome = self._manual_flow(
                         ctx, selection, stage_state, log_path)
@@ -452,10 +487,7 @@ class StageFileStep(Step):
             elif window == "post":
                 action = self._post_download_window(
                     ctx, stage_state, log_path)
-                if action == "delete":
-                    self._delete_stage_files(ctx, stage_state, log_path)
-                    window = "A"
-                elif action == "extract":
+                if action == "extract":
                     failure = self._extract(ctx, stage_state, log_path)
                     if failure is not None:
                         return failure
@@ -488,12 +520,47 @@ class StageFileStep(Step):
             ctx.state.data["stage"] = dict(stage_state)
 
     @staticmethod
-    def _prior_extracted(ctx: StepContext) -> bool:
-        """The persisted ``extracted`` flag from earlier stage runs."""
+    def _prior_flag(ctx: StepContext, key: str) -> bool:
+        """A persisted boolean flag from earlier runs of this step."""
         if ctx.state is None:
             return False
         prior = ctx.state.data.get("stage")
-        return bool(isinstance(prior, dict) and prior.get("extracted"))
+        return bool(isinstance(prior, dict) and prior.get(key))
+
+    @staticmethod
+    def _prior_extracted(ctx: StepContext) -> bool:
+        """The persisted ``extracted`` flag from earlier stage runs."""
+        return StageFileStep._prior_flag(ctx, "extracted")
+
+    @staticmethod
+    def _prior_downloaded(ctx: StepContext) -> bool:
+        """The persisted ``downloaded`` flag (monotonic: task 16).
+
+        ``extracted`` implies ``downloaded``, so a persisted state with
+        only ``extracted`` (e.g. written by an older version of the
+        script) still seeds the download lock.
+        """
+        return (StageFileStep._prior_flag(ctx, "downloaded")
+                or StageFileStep._prior_flag(ctx, "extracted"))
+
+    @staticmethod
+    def _prior_make_conf_written(ctx: StepContext) -> bool:
+        """The persisted ``make_conf_written`` flag (resume path, task 16)."""
+        return StageFileStep._prior_flag(ctx, "make_conf_written")
+
+    @staticmethod
+    def _prior_stage_file(ctx: StepContext) -> str | None:
+        """The persisted stage-file NAME from earlier runs (resume path).
+
+        Seeded at step entry like the flags, so a restart after a
+        successful download still knows the archive's name in the post-
+        download window. Returns None when nothing usable is recorded.
+        """
+        if ctx.state is None:
+            return None
+        prior = ctx.state.data.get("stage")
+        name = prior.get("stage_file") if isinstance(prior, dict) else None
+        return name if isinstance(name, str) and name else None
 
     def _shell_escape(self, ctx: StepContext) -> None:
         runner.run_shell(suspend=ctx.suspended, dry_run=ctx.dry_run)
@@ -539,24 +606,49 @@ class StageFileStep(Step):
                    stage_state: dict, log_path: Path) -> str:
         """Setup window A: variant, mirror, download, manual, shell, Back.
 
-        Returns ``"download"`` or ``"manual"``. Back (item or ``b``/Esc
-        key) raises :class:`StepBack` -- window A is the step's first
-        setup screen, so Back returns to the step's start screen (the
-        wizard's navigation model). The quit key is ignored (``QUIT_HINT``).
+        Returns ``"download"``, ``"manual"`` or ``"continue"`` (guarded
+        window A, task 16). Back (item or ``b``/Esc key) raises
+        :class:`StepBack` -- window A is the step's first setup screen,
+        so Back returns to the step's start screen (the wizard's
+        navigation model). The quit key is ignored (``QUIT_HINT``).
+
+        Guarded mode (task 16): while the ``downloaded`` flag is set the
+        variant toggle, the mirror cycle and BOTH download paths are
+        hidden; the window shows only the guidance note
+        (:data:`DOWNLOAD_GUARD_NOTE`) and at most one context-appropriate
+        "Continue" item (resume path).
         """
+        guarded = bool(stage_state.get("downloaded"))
         pointer = None
         pointer_error = None
-        if not ctx.dry_run:
+        if not ctx.dry_run and not guarded:
             pointer, pointer_error = self._fetch_pointer(
                 ctx, selection, log_path)
         while True:
-            sections = self._window_a_sections(ctx, selection, pointer,
-                                               pointer_error)
+            if guarded:
+                sections = [[DOWNLOAD_GUARD_NOTE]]
+                items = self._window_a_guarded_items(stage_state)
+            else:
+                sections = self._window_a_sections(
+                    ctx, selection, pointer, pointer_error)
+                items = self._window_a_items(selection)
             outcome = ctx.ui.show_menu(
-                (), self.title,
-                self._window_a_items(selection),
+                (), self.title, items,
                 info_sections=sections, quit_hint=QUIT_HINT)
             if outcome.kind == "select" and outcome.index is not None:
+                if guarded:
+                    # Dispatch by label: the Continue item is absent once
+                    # the cycle is complete, so indices would drift.
+                    label = (items[outcome.index]
+                             if 0 <= outcome.index < len(items) else None)
+                    if label == "Continue":
+                        return "continue"
+                    if label == "Shell escape":
+                        self._shell_escape(ctx)
+                        continue
+                    if label == "Back":
+                        raise StepBack
+                    continue
                 index = outcome.index
                 if index == 0:  # stage variant toggle
                     selection["variant"] = self._other_variant(
@@ -600,6 +692,23 @@ class StageFileStep(Step):
     def _other_variant(variant: str) -> str:
         index = VARIANTS.index(variant) if variant in VARIANTS else 0
         return VARIANTS[(index + 1) % len(VARIANTS)]
+
+    @staticmethod
+    def _window_a_guarded_items(stage_state: dict) -> list[str]:
+        """Guarded window A menu (task 16).
+
+        While the cycle is incomplete there is exactly ONE context-
+        appropriate "Continue" item (-> post-download window when the
+        stage tree is not extracted yet; -> window B when it is and
+        make.conf is not written yet); once the step is complete there
+        is no Continue item at all.
+        """
+        items = []
+        if not (stage_state.get("extracted")
+                and stage_state.get("make_conf_written")):
+            items.append("Continue")
+        items += ["Shell escape", "Back"]
+        return items
 
     @staticmethod
     def _window_a_items(selection: dict) -> list[str]:
@@ -756,6 +865,10 @@ class StageFileStep(Step):
                              "manually (links)'."])
         elapsed = time.monotonic() - started
         stage_state["stage_file"] = filename
+        # Task 16: the download lock. Only a SUCCESSFUL completion sets
+        # the flag (failure paths returned above; dry-run returned
+        # earlier), so a retry stays possible until a file really landed.
+        stage_state["downloaded"] = True
         self._record_state(ctx, stage_state)
         runner.log_message(
             f"stage file downloaded: {dest} "
@@ -811,6 +924,10 @@ class StageFileStep(Step):
             if not self._systemd_warning(ctx):
                 return "back"
         stage_state["stage_file"] = name
+        # Task 16: the download lock -- classify found exactly one stage
+        # file, so the download half of the cycle is done. (Failure
+        # statuses returned above; dry-run returned earlier.)
+        stage_state["downloaded"] = True
         self._record_state(ctx, stage_state)
         runner.log_message(f"manual path: stage file found: {name}",
                            log_path=log_path, dry_run=ctx.dry_run,
@@ -879,12 +996,18 @@ class StageFileStep(Step):
 
     def _post_download_window(self, ctx: StepContext, stage_state: dict,
                                log_path: Path) -> str:
-        """Post-download window: extract / delete / shell / Back.
+        """Post-download window: extract / shell / Back (task 16 shape).
 
-        Returns ``"extract"`` / ``"delete"`` / ``"back"`` (all within-
-        step navigation; extraction failures are handled by the caller
-        via :meth:`_extract`, which returns the established failure
-        :class:`RunResult`).
+        Returns ``"extract"`` / ``"back"`` (all within-step navigation;
+        extraction failures are handled by the caller via :meth:`_extract`,
+        which returns the established failure :class:`RunResult`).
+
+        The "Delete stage file and download a new" item is GONE entirely
+        (lead decision, task 16: pointless under the one-download +
+        one-extraction rule -- changing the stage variant or starting over
+        means re-running "Preparing the disks"). Menu shape: 3 items
+        unguarded [Extract stage file, Shell escape, Back], 2 guarded
+        [Shell escape, Back].
 
         Re-extraction guard (task 15, lead's model): once the ``extracted``
         flag is set, "Extract stage file" is NOT offered -- a guidance
@@ -894,9 +1017,18 @@ class StageFileStep(Step):
         """
         name = stage_state.get("stage_file")
         shown = f"{self._stage_dir}/{name}" if name else "<stage file>"
+        if name:
+            name_line = f"Stage file: {name}"
+        elif ctx.dry_run:
+            name_line = "[dry-run] no stage file was downloaded (dry-run)."
+        else:
+            # Defensive only: in a real run the name is always known
+            # (the download paths set it; the entry seed inherits the
+            # persisted one), so this branch must never produce dry-run
+            # text in a real run.
+            name_line = "Stage file: <unknown>"
         info = [
-            f"Stage file: {name}" if name
-            else "[dry-run] no stage file was downloaded (dry-run).",
+            name_line,
             f"Extraction command: tar xpvf {shown} "
             "--xattrs-include='*.*' --numeric-owner "
             f"-C {self._stage_dir}",
@@ -904,25 +1036,21 @@ class StageFileStep(Step):
         extracted = bool(stage_state.get("extracted"))
         if extracted:
             info.append(EXTRACTION_GUARD_NOTE)
-            items = ["Delete stage file and download a new",
-                     "Shell escape", "Back"]
+            items = ["Shell escape", "Back"]
         else:
             items = ["Extract stage file",
-                     "Delete stage file and download a new",
                      "Shell escape", "Back"]
         while True:
             outcome = ctx.ui.show_menu(
                 (), "Stage file downloaded", items, info_lines=info,
                 selected=0, quit_hint=QUIT_HINT)
             if outcome.kind == "select" and outcome.index is not None:
-                # Dispatch by label: the item list is guarded (3 items)
-                # or unguarded (4 items), so fixed indices would drift.
+                # Dispatch by label: the item list is guarded (2 items)
+                # or unguarded (3 items), so fixed indices would drift.
                 label = (items[outcome.index]
                          if 0 <= outcome.index < len(items) else None)
                 if label == "Extract stage file":
                     return "extract"
-                if label == "Delete stage file and download a new":
-                    return "delete"
                 if label == "Shell escape":
                     self._shell_escape(ctx)
                     continue
@@ -934,36 +1062,6 @@ class StageFileStep(Step):
                 return "back"
             # quit / unknown: setup screen -- re-show.
             continue
-
-    def _delete_stage_files(self, ctx: StepContext, stage_state: dict,
-                            log_path: Path) -> None:
-        """Remove the downloaded stage file(s) from the target (product only).
-
-        Dry-run executes nothing: it only appends a notice.
-        """
-        if ctx.dry_run:
-            runner.log_message("stage file deletion skipped; nothing was "
-                               "removed.",
-                               log_path=log_path, dry_run=True,
-                               command=[self.id])
-            stage_state["stage_file"] = None
-            self._record_state(ctx, stage_state)
-            return
-        removed = []
-        try:
-            for path in sorted(Path(self._stage_dir).glob(STAGE_GLOB)):
-                path.unlink()
-                removed.append(path.name)
-        except OSError as exc:
-            runner.log_message(f"stage file deletion failed: {exc}",
-                               log_path=log_path, dry_run=ctx.dry_run,
-                               command=[self.id])
-        stage_state["stage_file"] = None
-        self._record_state(ctx, stage_state)
-        runner.log_message(
-            "stage file deleted; download a new one from window A."
-            if removed else "no stage file to delete.",
-            log_path=log_path, dry_run=ctx.dry_run, command=[self.id])
 
     def _extract(self, ctx: StepContext, stage_state: dict,
                   log_path: Path) -> RunResult | None:
@@ -999,13 +1097,15 @@ class StageFileStep(Step):
                 summary=[f"The extraction failed (tar exit code "
                          f"{result.returncode}).",
                          "The stage file may be corrupt or incomplete -- "
-                         "delete it and download a new one, then retry."])
+                         "re-run 'Preparing the disks' to start a fresh "
+                         "cycle (fresh /mnt/gentoo), then download and "
+                         "extract again."])
         runner.log_message(f"stage file extracted into {self._stage_dir}",
                            log_path=log_path, dry_run=ctx.dry_run,
                            command=[self.id])
         # Lead's model (task 15): the extraction guard is set here and
         # lifted only by a successful "Preparing the disks" run, which
-        # clears this flag (see disks.py's _clear_stage_extracted_flag).
+        # clears this flag (see disks.py's _clear_stage_guard_flags).
         stage_state["extracted"] = True
         self._record_state(ctx, stage_state)
         return None
@@ -1134,6 +1234,7 @@ class StageFileStep(Step):
 __all__ = [
     "CHRONYD_CMD",
     "DEFAULT_VARIANT",
+    "DOWNLOAD_GUARD_NOTE",
     "EXTRACTION_GUARD_NOTE",
     "LINKS_URL",
     "MARCH_FLAG",

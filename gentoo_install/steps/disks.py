@@ -903,23 +903,29 @@ class DisksStep(Step):
     _clear_executed_claim = _clear_execution_claims
 
     @staticmethod
-    def _clear_stage_extracted_flag(ctx: StepContext) -> None:
-        """INTENTIONAL CROSS-STEP WRITE (Round 5 task 15, lead's model).
+    def _clear_stage_guard_flags(ctx: StepContext) -> None:
+        """INTENTIONAL CROSS-STEP WRITE (Round 5 tasks 15+16, lead's model).
 
-        Extraction of the stage file is offered once per fresh
-        /mnt/gentoo. Completing THIS step -- the default phase-2 path or
-        the manual path -- recreates /mnt/gentoo, so the stage step's
-        ``extracted`` guard in ``state.data["stage"]`` is cleared here
-        and "The stage file"'s post-download window offers the
-        extraction again. Best effort: if the stage step never ran there
-        is no ``stage`` entry to clear, and that is fine. Only this one
-        key is touched; the rest of the stage state is left alone.
+        ONE Prepare-the-disks cycle = exactly one download + one
+        extraction (lead-approved rule, task 16). Completing THIS step --
+        the default phase-2 path or the manual path -- recreates
+        /mnt/gentoo, so the stage step's cycle guards in
+        ``state.data["stage"]`` (the ``downloaded`` and ``extracted``
+        flags) are cleared here: window A offers the download paths again
+        and the post-download window offers the extraction again. Best
+        effort: if the stage step never ran there is no ``stage`` entry
+        to clear, and that is fine. Only these two keys are touched; the
+        rest of the stage state is left alone.
+
+        (Renamed from ``_clear_stage_extracted_flag`` in task 16, which
+        cleared only the extraction guard.)
         """
         state = getattr(ctx, "state", None)
         data = getattr(state, "data", None) if state is not None else None
         if isinstance(data, dict):
             stage = data.get("stage")
             if isinstance(stage, dict):
+                stage["downloaded"] = False
                 stage["extracted"] = False
 
     @staticmethod
@@ -1381,10 +1387,10 @@ class DisksStep(Step):
             "plan": [list(cmd) for cmd in plan], "partitioned": True,
             "executed": True,
         })
-        # Intentional cross-step write (task 15): a successful plan
-        # execution recreated /mnt/gentoo, so the stage step's extraction
-        # guard is lifted (see _clear_stage_extracted_flag).
-        self._clear_stage_extracted_flag(ctx)
+        # Intentional cross-step write (tasks 15+16): a successful plan
+        # execution recreated /mnt/gentoo, so the stage step's cycle
+        # guards are lifted (see _clear_stage_guard_flags).
+        self._clear_stage_guard_flags(ctx)
         return self._result(
             ctx, returncode=0,
             message="gentoo-install disks: plan executed for "
@@ -1464,10 +1470,10 @@ class DisksStep(Step):
                                 "by hand in the shell. Later steps will not "
                                 "know the layout you made."):
             self._record_state(ctx, {"manual": True})
-            # Intentional cross-step write (task 15): disks done by hand
-            # means a fresh /mnt/gentoo, so the stage step's extraction
-            # guard is lifted too (see _clear_stage_extracted_flag).
-            self._clear_stage_extracted_flag(ctx)
+            # Intentional cross-step write (tasks 15+16): disks done by
+            # hand means a fresh /mnt/gentoo, so the stage step's cycle
+            # guards are lifted too (see _clear_stage_guard_flags).
+            self._clear_stage_guard_flags(ctx)
             return self._result(
                 ctx, returncode=0,
                 message="gentoo-install disks: done manually by the user "
