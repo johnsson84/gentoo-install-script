@@ -51,6 +51,23 @@ downloads, no tar, no make.conf write.
 systemd stage files and nomultilib/hardened variants are out of scope
 (lead decisions, see SPEC.md "Deferred features"); only the plain amd64
 openrc stage variants are offered here.
+
+Round 5 task 17 navigation model (THIS step only; network/disks keep the
+classic model): the setup screens (window A in both modes, the
+post-download window and window B) are FORWARD-ONLY -- no Back item, and
+``b``/Esc is ignored like the quit key (the screen is re-shown). The
+finish screen's Back is renamed "re-run: The stage file"
+(:data:`RERUN_BACK_LABEL`; the rename is scoped to this step via the
+result's ``back_label`` attribute -- :class:`StageRunResult`). The
+start screen's completed-status line is overridden (:class:`Step.completed_status`)
+because re-entering a completed step only offers Continue. The guarded
+window A's "Continue" is STAGED: it leads to the next INCOMPLETE part of
+the step (post-download window, window B, or -- when everything is done
+-- the already-complete finish screen, :data:`STAGE_ALREADY_COMPLETE_SUMMARY`).
+The step's flags (downloaded/extracted/make_conf_written/stage_file) are
+persisted to disk IMMEDIATELY on every change (:meth:`StageFileStep._record_state`
+calls the wizard's ``StepContext.save`` callback), so Ctrl+C at any point
+loses nothing and a restart + "Run" resumes at the correct sub-step.
 """
 
 from __future__ import annotations
@@ -61,13 +78,14 @@ import shutil
 import sys
 import time
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from .. import runner
 from ..runner import RunResult
 from ..ui import QUIT_HINT
-from ..wizard import Step, StepBack, StepContext
+from ..wizard import Step, StepContext
 from .disks import parse_meminfo_kib
 
 MOUNT_POINT = "/mnt/gentoo"
@@ -127,6 +145,35 @@ NOT_MOUNTED_SUMMARY = (
     "/mnt/gentoo is not mounted. Mount the target first -- complete the "
     "'Preparing the disks' step -- then run this step again."
 )
+
+# Task 17: the finish screen's Back item is renamed for THIS step only
+# (the wizard's show_result is shared by all steps; the scoping rides on
+# the result's ``back_label`` attribute -- see StageRunResult).
+RERUN_BACK_LABEL = "re-run: The stage file"
+
+# Finish-screen summary when the staged Continue (task 17) lands on an
+# already-complete step: the finish screen states that the step is
+# already complete, then normal finish-screen behaviour applies
+# (Continue -> next step).
+STAGE_ALREADY_COMPLETE_SUMMARY = (
+    "The stage file step is already complete: the stage tree is "
+    "extracted and make.conf has been written. Continue to move on; to "
+    "start a fresh cycle, re-run 'Preparing the disks'."
+)
+
+
+@dataclass(frozen=True)
+class StageRunResult(RunResult):
+    """A stage-step result whose finish-screen Back is renamed (task 17).
+
+    :func:`~gentoo_install.ui.result_items` reads the optional
+    ``back_label`` attribute to rename the finish screen's Back item;
+    the action stays ``"back"`` (-> this step's start screen). Scoped to
+    this step: plain :class:`~gentoo_install.runner.RunResult` results of
+    every other step keep showing "Back".
+    """
+
+    back_label: str = RERUN_BACK_LABEL
 
 
 # ---------------------------------------------------------------------------
@@ -375,6 +422,15 @@ def _print_suspended(lines, suspended) -> None:
 class StageFileStep(Step):
     id = "stage_file"
     title = "The stage file"
+    # Task 17 (honest status line): re-entering a completed stage step
+    # offers only Continue -- the download/extract/write cycle is not
+    # redone (the flags persist until 'Preparing the disks' is re-run).
+    # The wizard's default "running again redoes this step" wording
+    # would be false here.
+    completed_status = (
+        "Status: [completed] — re-entering offers only Continue; the "
+        "download/extract/write cycle is not redone; later completed "
+        "steps stay marked completed.")
     description = (
         "Sync the clock (chronyd -q), then get the stage3 archive into "
         "/mnt/gentoo: download it from a defined mirror, or browse the "
@@ -468,11 +524,21 @@ class StageFileStep(Step):
                         return failure
                     window = "post"
                 elif action == "continue":
-                    # Resume path (task 16): the guarded window A offers
-                    # ONE context-appropriate Continue item; the flags
-                    # decide where it leads.
+                    # Staged Continue (task 17, the lead's refinement of
+                    # the task-16 resume path): Continue leads to the next
+                    # INCOMPLETE part of the step -- window B when the
+                    # stage tree is extracted but make.conf is not written
+                    # yet, the post-download window when it is not
+                    # extracted yet, or the already-complete finish screen
+                    # when ALL parts are done.
                     if stage_state.get("extracted") \
-                            and not stage_state.get("make_conf_written"):
+                            and stage_state.get("make_conf_written"):
+                        return self._result(
+                            ctx, returncode=0,
+                            message="gentoo-install stage: the stage file "
+                                    "step is already complete.",
+                            summary=[STAGE_ALREADY_COMPLETE_SUMMARY])
+                    if stage_state.get("extracted"):
                         window = "B"
                     else:
                         window = "post"
@@ -485,6 +551,9 @@ class StageFileStep(Step):
                         continue
                     window = "post"
             elif window == "post":
+                # The post-download window is forward-only now (task 17):
+                # it returns "extract" or nothing else; any other outcome
+                # just re-shows it.
                 action = self._post_download_window(
                     ctx, stage_state, log_path)
                 if action == "extract":
@@ -492,13 +561,10 @@ class StageFileStep(Step):
                     if failure is not None:
                         return failure
                     window = "B"
-                else:  # "back": window A (within the step)
-                    window = "A"
-            else:  # window B (make.conf)
-                result = self._window_b(ctx, stage_state, log_path)
-                if result is not None:
-                    return result
-                window = "post"  # Back: post-download window (within step)
+            else:  # window B (make.conf): the step ends here -- the setup
+                # screens are forward-only now (task 17), window B has no
+                # Back item and always returns the step's final result.
+                return self._window_b(ctx, stage_state, log_path)
 
     # -- helpers -------------------------------------------------------------
 
@@ -511,13 +577,24 @@ class StageFileStep(Step):
                                   dry_run=ctx.dry_run, command=[self.id])
         summary_text = "\n".join(summary) if isinstance(summary, list) \
             else summary
-        return RunResult(command=base.command, returncode=returncode,
-                         log_path=base.log_path, dry_run=ctx.dry_run,
-                         summary=summary_text)
+        # StageRunResult carries the task-17 back_label, so every finish
+        # screen of THIS step shows "re-run: The stage file" instead of
+        # "Back" (the rename is scoped to this step).
+        return StageRunResult(command=base.command, returncode=returncode,
+                              log_path=base.log_path, dry_run=ctx.dry_run,
+                              summary=summary_text)
 
     def _record_state(self, ctx: StepContext, stage_state: dict) -> None:
+        # Task 17 (Ctrl+C resume guarantee): the flags are persisted to
+        # disk IMMEDIATELY on every change -- the wizard's save callback
+        # (StepContext.save) writes the state file right now. Without it
+        # a kill between two wizard-level saves would lose mid-step
+        # progress (the flags used to live in memory only).
         if ctx.state is not None:
             ctx.state.data["stage"] = dict(stage_state)
+        save = getattr(ctx, "save", None)
+        if save is not None:
+            save()
 
     @staticmethod
     def _prior_flag(ctx: StepContext, key: str) -> bool:
@@ -604,19 +681,24 @@ class StageFileStep(Step):
 
     def _window_a(self, ctx: StepContext, selection: dict,
                    stage_state: dict, log_path: Path) -> str:
-        """Setup window A: variant, mirror, download, manual, shell, Back.
+        """Setup window A: variant, mirror, download, manual, shell.
 
         Returns ``"download"``, ``"manual"`` or ``"continue"`` (guarded
-        window A, task 16). Back (item or ``b``/Esc key) raises
-        :class:`StepBack` -- window A is the step's first setup screen,
-        so Back returns to the step's start screen (the wizard's
-        navigation model). The quit key is ignored (``QUIT_HINT``).
+        window A, task 16).
+
+        Round 5 task 17 (two-back model): the setup screens are
+        FORWARD-ONLY -- there is no Back item, and ``b``/Esc is ignored
+        like the quit key (the screen is re-showed). StepBack is no
+        longer raised from this step's screens; the only ways back are
+        completing the step (finish screen: "re-run: The stage file")
+        or leaving the installer.
 
         Guarded mode (task 16): while the ``downloaded`` flag is set the
         variant toggle, the mirror cycle and BOTH download paths are
         hidden; the window shows only the guidance note
-        (:data:`DOWNLOAD_GUARD_NOTE`) and at most one context-appropriate
-        "Continue" item (resume path).
+        (:data:`DOWNLOAD_GUARD_NOTE`) and the staged "Continue" item
+        (task 17: ALWAYS present -- it leads to the next incomplete part
+        of the step, or to the already-complete finish screen).
         """
         guarded = bool(stage_state.get("downloaded"))
         pointer = None
@@ -627,7 +709,7 @@ class StageFileStep(Step):
         while True:
             if guarded:
                 sections = [[DOWNLOAD_GUARD_NOTE]]
-                items = self._window_a_guarded_items(stage_state)
+                items = self._window_a_guarded_items()
             else:
                 sections = self._window_a_sections(
                     ctx, selection, pointer, pointer_error)
@@ -637,8 +719,7 @@ class StageFileStep(Step):
                 info_sections=sections, quit_hint=QUIT_HINT)
             if outcome.kind == "select" and outcome.index is not None:
                 if guarded:
-                    # Dispatch by label: the Continue item is absent once
-                    # the cycle is complete, so indices would drift.
+                    # Dispatch by label (robust against item drift).
                     label = (items[outcome.index]
                              if 0 <= outcome.index < len(items) else None)
                     if label == "Continue":
@@ -646,9 +727,7 @@ class StageFileStep(Step):
                     if label == "Shell escape":
                         self._shell_escape(ctx)
                         continue
-                    if label == "Back":
-                        raise StepBack
-                    continue
+                    continue  # task 17: no Back item -- re-show.
                 index = outcome.index
                 if index == 0:  # stage variant toggle
                     selection["variant"] = self._other_variant(
@@ -676,16 +755,12 @@ class StageFileStep(Step):
                 if index == 4:
                     self._shell_escape(ctx)
                     continue
-                if index == 5:
-                    # Back -> the step's start screen (first setup screen).
-                    raise StepBack
-                continue
+                continue  # task 17: no Back item -- re-show.
             if outcome.kind == "shell":
                 self._shell_escape(ctx)
                 continue
-            if outcome.kind == "back":
-                raise StepBack
-            # quit / unknown: setup screens have no exit path -- re-show.
+            # quit / back / unknown: forward-only setup screen (task 17)
+            # -- re-show (b/Esc is ignored like the quit key).
             continue
 
     @staticmethod
@@ -694,26 +769,23 @@ class StageFileStep(Step):
         return VARIANTS[(index + 1) % len(VARIANTS)]
 
     @staticmethod
-    def _window_a_guarded_items(stage_state: dict) -> list[str]:
-        """Guarded window A menu (task 16).
+    def _window_a_guarded_items() -> list[str]:
+        """Guarded window A menu (tasks 16 + 17).
 
-        While the cycle is incomplete there is exactly ONE context-
-        appropriate "Continue" item (-> post-download window when the
-        stage tree is not extracted yet; -> window B when it is and
-        make.conf is not written yet); once the step is complete there
-        is no Continue item at all.
+        The staged "Continue" is ALWAYS present (task 17): it leads to
+        the next incomplete part of the step -- the post-download window
+        (stage tree not extracted yet), window B (extracted, make.conf
+        not written yet) or, when the step is complete, the
+        already-complete finish screen. There is NO Back item (two-back
+        model, task 17).
         """
-        items = []
-        if not (stage_state.get("extracted")
-                and stage_state.get("make_conf_written")):
-            items.append("Continue")
-        items += ["Shell escape", "Back"]
-        return items
+        return ["Continue", "Shell escape"]
 
     @staticmethod
     def _window_a_items(selection: dict) -> list[str]:
         variant = selection["variant"]
         label, base = MIRRORS[selection["mirror"]]
+        # Task 17: no Back item -- the setup screens are forward-only.
         return [
             f"Stage variant: {variant}"
             + (" [default]" if variant == DEFAULT_VARIANT else ""),
@@ -722,7 +794,6 @@ class StageFileStep(Step):
             "Download stage file",
             "Do it manually (links)",
             "Shell escape",
-            "Back",
         ]
 
     @staticmethod
@@ -996,24 +1067,29 @@ class StageFileStep(Step):
 
     def _post_download_window(self, ctx: StepContext, stage_state: dict,
                                log_path: Path) -> str:
-        """Post-download window: extract / shell / Back (task 16 shape).
+        """Post-download window: extract / shell (task 16 + 17 shape).
 
-        Returns ``"extract"`` / ``"back"`` (all within-step navigation;
-        extraction failures are handled by the caller via :meth:`_extract`,
-        which returns the established failure :class:`RunResult`).
+        Returns ``"extract"`` -- the ONLY exit now: under the two-back
+        model (task 17) the setup screens are forward-only, so there is
+        no Back item and ``b``/Esc is ignored like the quit key (the
+        screen is re-showed). Extraction failures are handled by the
+        caller via :meth:`_extract`, which returns the established
+        failure :class:`RunResult`.
 
         The "Delete stage file and download a new" item is GONE entirely
         (lead decision, task 16: pointless under the one-download +
         one-extraction rule -- changing the stage variant or starting over
-        means re-running "Preparing the disks"). Menu shape: 3 items
-        unguarded [Extract stage file, Shell escape, Back], 2 guarded
-        [Shell escape, Back].
+        means re-running "Preparing the disks"). Menu shape: 2 items
+        unguarded [Extract stage file, Shell escape], 1 guarded
+        [Shell escape].
 
         Re-extraction guard (task 15, lead's model): once the ``extracted``
         flag is set, "Extract stage file" is NOT offered -- a guidance
         line tells the user that extracting again requires re-running
         "Preparing the disks" (which recreates a fresh /mnt/gentoo and
-        clears the flag).
+        clears the flag). Under task 17's forward-only navigation this
+        guarded shape is defensive: the staged Continue routes an
+        extracted cycle to window B, never back here.
         """
         name = stage_state.get("stage_file")
         shown = f"{self._stage_dir}/{name}" if name else "<stage file>"
@@ -1036,17 +1112,17 @@ class StageFileStep(Step):
         extracted = bool(stage_state.get("extracted"))
         if extracted:
             info.append(EXTRACTION_GUARD_NOTE)
-            items = ["Shell escape", "Back"]
+            items = ["Shell escape"]
         else:
             items = ["Extract stage file",
-                     "Shell escape", "Back"]
+                     "Shell escape"]
         while True:
             outcome = ctx.ui.show_menu(
                 (), "Stage file downloaded", items, info_lines=info,
                 selected=0, quit_hint=QUIT_HINT)
             if outcome.kind == "select" and outcome.index is not None:
-                # Dispatch by label: the item list is guarded (2 items)
-                # or unguarded (3 items), so fixed indices would drift.
+                # Dispatch by label: the item list is guarded (1 item)
+                # or unguarded (2 items), so fixed indices would drift.
                 label = (items[outcome.index]
                          if 0 <= outcome.index < len(items) else None)
                 if label == "Extract stage file":
@@ -1054,13 +1130,12 @@ class StageFileStep(Step):
                 if label == "Shell escape":
                     self._shell_escape(ctx)
                     continue
-                return "back"
+                continue  # task 17: no Back item -- re-show.
             if outcome.kind == "shell":
                 self._shell_escape(ctx)
                 continue
-            if outcome.kind == "back":
-                return "back"
-            # quit / unknown: setup screen -- re-show.
+            # quit / back / unknown: forward-only setup screen (task 17)
+            # -- re-show.
             continue
 
     def _extract(self, ctx: StepContext, stage_state: dict,
@@ -1113,14 +1188,15 @@ class StageFileStep(Step):
     # -- window B (make.conf) ----------------------------------------------------
 
     def _window_b(self, ctx: StepContext, stage_state: dict,
-                  log_path: Path) -> RunResult | None:
+                  log_path: Path) -> RunResult:
         """Setup window B: show the make.conf values, then write them.
 
         Returns the final success :class:`RunResult` after "Write
         make.conf" (the step is finished; rc 0 unlocks "Installing base
-        system"), a failure :class:`RunResult` when the values cannot be
-        computed, or ``None`` for Back (post-download window, within the
-        step).
+        system") or a failure :class:`RunResult` when the values cannot
+        be computed. Under the two-back model (task 17) window B is
+        forward-only: no Back item, ``b``/Esc ignored (re-show) -- the
+        step always ends here with a result.
         """
         try:
             threads = int(self._cpu_count_fn())
@@ -1149,7 +1225,7 @@ class StageFileStep(Step):
         while True:
             outcome = ctx.ui.show_menu(
                 (), "make.conf",
-                ["Write make.conf", "Shell escape", "Back"],
+                ["Write make.conf", "Shell escape"],
                 info_sections=sections, selected=0, quit_hint=QUIT_HINT)
             if outcome.kind == "select" and outcome.index is not None:
                 if outcome.index == 0:
@@ -1190,13 +1266,12 @@ class StageFileStep(Step):
                 if outcome.index == 1:
                     self._shell_escape(ctx)
                     continue
-                return None  # Back: post-download window (within the step)
+                continue  # task 17: no Back item -- re-show.
             if outcome.kind == "shell":
                 self._shell_escape(ctx)
                 continue
-            if outcome.kind == "back":
-                return None
-            # quit / unknown: setup screen -- re-show.
+            # quit / back / unknown: forward-only setup screen (task 17)
+            # -- re-show.
             continue
 
     def _write_makeconf(self, ctx: StepContext, makeconf: Path,
@@ -1240,6 +1315,8 @@ __all__ = [
     "MARCH_FLAG",
     "MIRRORS",
     "MOUNT_POINT",
+    "RERUN_BACK_LABEL",
+    "STAGE_ALREADY_COMPLETE_SUMMARY",
     "STAGE_GLOB",
     "VARIANTS",
     "StageFileStep",

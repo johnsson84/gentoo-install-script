@@ -67,6 +67,14 @@ class StepContext:
     (there are no per-command log files). ``None`` when a step is invoked
     directly without a wizard; :func:`runner.ensure_step_log` then opens
     and caches one on the context.
+
+    ``save`` (task 17, Round 5) is the wizard's state-persistence
+    callback: calling it writes ``state`` to the state file IMMEDIATELY.
+    A step that mutates ``state.data`` mid-run (e.g. the stage step's
+    downloaded/extracted/make_conf_written flags) calls it after every
+    change, so a killed process (Ctrl+C) loses nothing and a restart
+    resumes at the correct point. ``None`` when a step is invoked
+    directly without a wizard (tests, direct calls).
     """
 
     dry_run: bool
@@ -75,6 +83,7 @@ class StepContext:
     ui: object = None
     state: object = None
     step_log: Path | None = None
+    save: object = None  # Callable[[], None] | None
 
 
 class StepBack(Exception):
@@ -96,6 +105,16 @@ class Step:
     id: str = "step"
     title: str = "Step"
     description: str = ""
+    # Task 17 (honest status line, Round 5): the status line shown on
+    # this step's START screen while the step is already completed. The
+    # default is the classic "running again redoes this step" wording,
+    # true for the network/disks steps; a step whose re-entry does NOT
+    # redo its work (e.g. "The stage file", whose setup screens are
+    # forward-only under the two-back model) overrides it with a
+    # truthful line.
+    completed_status: str = ("Status: [completed] — running again redoes "
+                             "this step; later completed steps stay marked "
+                             "completed.")
 
     def run(self, ctx: StepContext) -> RunResult:
         raise NotImplementedError
@@ -218,6 +237,7 @@ class Wizard:
             ui=self.ui,
             state=self.state,
             step_log=step_log,
+            save=self._save,
         )
 
     def _shell_escape(self) -> None:
@@ -376,9 +396,12 @@ class Wizard:
         """
         while True:
             completed = self.is_completed(self.state.current_index)
-            status = ("Status: [completed] — running again redoes this step; "
-                      "later completed steps stay marked completed."
-                      if completed else "Status: [current]")
+            # Task 17: the completed-status line is a per-step attribute
+            # (Step.completed_status) so it stays truthful for steps
+            # whose re-entry does not redo their work (e.g. "The stage
+            # file", Round 5 task 17).
+            status = (step.completed_status if completed
+                      else "Status: [current]")
             outcome = self.ui.show_menu(
                 TITLE_ART, PLAIN_TITLE,
                 [f"Run: {step.title}", "Shell escape", "Back", "Exit installer"],

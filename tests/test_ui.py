@@ -5,6 +5,7 @@ import sys
 import unittest
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -940,6 +941,25 @@ class TestResultHelpers(unittest.TestCase):
         self.assertEqual(items, ["Retry", "Back", "Shell escape"])
         self.assertEqual(actions, {0: "retry", 1: "back", 2: "shell"})
         self.assertEqual(items[0], "Retry")
+
+    def test_back_label_renames_the_finish_screen_back_item(self):
+        # Round 5 task 17: a step may RENAME its finish-screen Back item
+        # via the result's ``back_label`` attribute (the stage step:
+        # "re-run: The stage file"); the action mapping is unchanged.
+        # Results WITHOUT the attribute -- every other step -- keep
+        # showing "Back" (test_items_map above).
+        probe = SimpleNamespace(command=["x"], returncode=0, log_path=None,
+                                dry_run=False, summary=None,
+                                back_label="re-run: The stage file")
+        items, actions = ui.result_items(probe)
+        self.assertEqual(items, ["Continue", "re-run: The stage file",
+                                 "Shell escape"])
+        self.assertEqual(actions, {0: "continue", 1: "back", 2: "shell"})
+        # The rename rides on the attribute only: the same result shape
+        # without it keeps the default label.
+        items, _actions = ui.result_items(
+            RunResult(["x"], 0, None))
+        self.assertIn("Back", items)
 
     def test_items_include_view_log_only_with_log_path(self):
         for rc, primary in ((0, "Continue"), (1, "Retry")):

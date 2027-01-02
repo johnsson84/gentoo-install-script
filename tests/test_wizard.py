@@ -580,6 +580,62 @@ class TestWizardFlow(unittest.TestCase):
             self.assertTrue(any("[completed]" in line for line in ui2.menu_titles[0][2]))
 
 
+class TestTask17StatusLineAndSave(unittest.TestCase):
+    """Round 5 task 17: the honest per-step status line and the
+    immediate-save callback on the step context (Ctrl+C resume)."""
+
+    def test_default_completed_status_keeps_the_redo_wording(self):
+        # network/disks (and every step that does not override it) keep
+        # the classic wording -- regression.
+        self.assertIn("running again redoes this step",
+                      Step.completed_status)
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("select", 3), YES])
+            w = seeded_wizard([StubStep("a")], ui, tmp, current_index=0,
+                             completed=["a"])
+            self.assertEqual(w._step_screen(w.steps[0]), "quit")
+            self.assertTrue(any("running again redoes this step"
+                               in line for line in ui.menu_titles[0][2]))
+
+    def test_step_overrides_the_completed_status_line(self):
+        # A step whose re-entry does NOT redo its work (e.g. the stage
+        # step) overrides the line with a truthful one; the wizard shows
+        # exactly that.
+        class ContinueOnlyStep(Step):
+            id = "continue_only"
+            title = "Step continue_only"
+            completed_status = ("Status: [completed] — re-entering offers "
+                               "only Continue; the cycle is not redone")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([MenuResult("select", 3), YES])
+            w = seeded_wizard([ContinueOnlyStep()], ui, tmp,
+                             current_index=0, completed=["continue_only"])
+            self.assertEqual(w._step_screen(w.steps[0]), "quit")
+            self.assertTrue(any("only Continue" in line
+                               for line in ui.menu_titles[0][2]))
+            self.assertFalse(any("redoes this step"
+                                in line for line in ui.menu_titles[0][2]))
+
+    def test_context_save_persists_the_state_file_on_demand(self):
+        # Task 17: every wizard-built step context carries a save
+        # callback that writes the state file IMMEDIATELY (the Ctrl+C
+        # resume guarantee -- e.g. the stage step's mid-run flags). A
+        # bare context (direct step invocation, tests) has none.
+        with tempfile.TemporaryDirectory() as tmp:
+            ui = ScriptedUI([])
+            w = make_wizard([StubStep("a")], ui, tmp)
+            ctx = w._context()
+            self.assertIsNotNone(ctx.save)
+            ctx.state.data["probe"] = True
+            ctx.save()
+            loaded = st.load_state(Path(tmp) / "state.json")
+            self.assertTrue(loaded.data["probe"])
+            bare = StepContext(dry_run=True, log_dir=Path(tmp),
+                               suspended=contextlib.nullcontext)
+            self.assertIsNone(bare.save)
+
+
 class TestNavigationModel(unittest.TestCase):
     """Round 4 task 6: the start/setup/finish navigation model.
 

@@ -74,9 +74,11 @@ A new manager session should be able to pick up from this file alone.
   consequences, not code bugs; the lead answered with the **task 17
   navigation model**, which supersedes them in practice.
 - **Task 17 ("The stage file" two-back navigation model + staged
-  Continue + Ctrl+C resume): DESIGN CONFIRMED by the lead
-  (2027-01-02). Awaiting his explicit go-ahead before starting the
-  coder.** Full record in the Round 5 task 17 section below.
+  Continue + Ctrl+C resume): lead gave the go-ahead (2027-01-02);
+  implemented (1 main attempt, no fix rounds), reviewer PASS, manager
+  final check passed, pushed to `dev`, AWAITING the lead's live
+  check.** Suite: 428 tests. Full record in the Round 5 task 17
+  section below.
 - **After task 17 is live-confirmed:** WAIT for the lead's next
   chapter write-up (Installing base system → Configuring the kernel
   → Configuring the system → Installing tools → Configuring the
@@ -1585,8 +1587,10 @@ implemented until the lead agrees.
 ### Round 5 — task 17: two-back navigation model for "The stage
 ### file" + staged Continue + Ctrl+C resume
 
-- Status: **design CONFIRMED by the lead (2027-01-02); awaiting his
-  explicit go-ahead before the coder starts.** Origin: the lead's two
+- Status: **pushed to `dev`, awaiting the lead's live check** — lead
+  go-ahead given ("I think it seems fine so start the task",
+  2027-01-02). Fresh max-3 loop used: **1 main attempt, 0 fix
+  rounds** (review PASS first time). Origin: the lead's two
   live-check findings on task 16 ("completed" marker, unreachable
   make.conf) plus his proposed two-back solution; the lead confirmed
   the manager's two open points (setup screens lose Back entirely;
@@ -1654,6 +1658,40 @@ implemented until the lead agrees.
   3. Complete the step, re-enter it → Continue → finish screen
      "already complete" → Continue → next step.
   4. Network/disks steps unchanged (regression glance).
+- Worker cycle (2027-01-02):
+  - Coder (session `7012606e`, archived after commit): implemented
+    all scope items. Baseline 415 verified at HEAD before changes;
+    after: **428 tests, all passing** (+13 new; 3 tests renamed in
+    place to match the new model — spec changes, reviewer verified
+    they are not weakenings). Diff limited to stage.py, wizard.py,
+    ui.py (rename plumbing only) and the three test files; runner.py
+    untouched. Judgment calls (all reviewer-sound): unguarded window
+    A also lost Back (required by the no-StepBack rule); links-
+    instructions + systemd-warning dialogs kept their Back (modal
+    sub-dialogs, not setup windows); guarded post-download window
+    kept as defensive code (see M1); wording of the new texts is the
+    coder's.
+  - Reviewer (session `1ad2681d`, archived after commit): **PASS,
+    first attempt** — all five spec requirements verified in the code
+    with file:line evidence (Back removal on all four screens; staged
+    Continue branches; save-callback wiring at all seven flag-mutation
+    sites + atomic save + genuine kill-simulation resume tests;
+    per-step status line; no regressions). Findings, none blocking:
+    - **M1 (recorded):** the guarded post-download window
+      (EXTRACTION_GUARD_NOTE path) is now unreachable via the UI
+      (staged Continue routes an extracted cycle to window B) and has
+      zero test coverage. Kept as documented defensive code; a future
+      round should delete or cover it.
+    - N1: StageRunResult not in stage.py `__all__` (harmless).
+    - N2: shared footer hints still say "b: back" on screens where b
+      is ignored (pre-existing global strings; per-screen footers out
+      of scope — docs/polish task later).
+    - N3: one chronyd test assertion re-based (justified by the
+      re-base; load-bearing part still pinned).
+- Manager final check: **passed** (2027-01-02) — 428 tests OK run
+  independently; diff limited to the six allowed files; no artifacts;
+  ui.py/wizard.py diffs inspected directly (rename plumbing and
+  status-line scoping exactly as specced).
 
 ### Round 4 — task 13: adaptive Back-to-partitioning summary +
 ### plain-backend EOF abort

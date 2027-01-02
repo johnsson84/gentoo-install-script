@@ -266,7 +266,13 @@ def result_items(result) -> tuple[list[str], dict[str, int]]:
     if getattr(result, "log_path", None) is not None:
         items.append("View log")
         actions[len(items) - 1] = "view_log"
-    items.extend(["Back", "Shell escape"])
+    # Task 17 (Round 5): a step may RENAME its finish-screen Back item
+    # by carrying a ``back_label`` attribute on its result (e.g. the
+    # stage step's "re-run: The stage file"); the action stays "back"
+    # (-> this step's start screen). Results without the attribute --
+    # every other step -- keep showing "Back".
+    back_label = getattr(result, "back_label", None) or "Back"
+    items.extend([back_label, "Shell escape"])
     for offset, action in enumerate(("back", "shell")):
         actions[len(items) - 2 + offset] = action
     return items, actions
