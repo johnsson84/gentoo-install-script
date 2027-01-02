@@ -63,14 +63,24 @@ A new manager session should be able to pick up from this file alone.
   live-checked by the lead (time OK, log OK, graceful failure OK);
   his live check produced **task 16** (download lock, delete-item
   removal, resume path — lead's rule set confirmed 2027-01-02).
-  Task 16 — **implemented, reviewer found 1 MAJOR (F1: resume
+  Task 16 — implemented, reviewer found 1 MAJOR (F1: resume
   clobbered the persisted stage_file), fix attempt 1 resolved it,
-  re-review PASS (1 main + 1 fix attempt), manager final check
-  passed, pushed to `dev`, AWAITING the lead's live check**
-  (2027-01-02). Suite: 415 tests.
-- **Next step after task 16 is live-confirmed:** WAIT for the lead's
-  next chapter write-up (he reads the handbook and proposes; manager
-  checks + discusses; coder only on explicit go-ahead).
+  re-review PASS (1 main + 1 fix attempt), pushed to `dev`
+  (2027-01-02). Suite: 415 tests. **Live-checked by the lead
+  (2027-01-02):** items 1–2 confirmed (download lock, fresh cycle);
+  two findings (main menu showed a step as completed the lead had
+  not finished in this session; make.conf unreachable after backing
+  out mid-step) — manager diagnosed both as state-model
+  consequences, not code bugs; the lead answered with the **task 17
+  navigation model**, which supersedes them in practice.
+- **Task 17 ("The stage file" two-back navigation model + staged
+  Continue + Ctrl+C resume): DESIGN CONFIRMED by the lead
+  (2027-01-02). Awaiting his explicit go-ahead before starting the
+  coder.** Full record in the Round 5 task 17 section below.
+- **After task 17 is live-confirmed:** WAIT for the lead's next
+  chapter write-up (Installing base system → Configuring the kernel
+  → Configuring the system → Installing tools → Configuring the
+  bootloader → Finalizing). Coder only on explicit go-ahead.
 - ~~WAIT for the lead's reply about the next chapter — he is reading the
   handbook and will write what he thinks should happen; the manager
   checks it and gives his take, then waits for a go-ahead before
@@ -1568,6 +1578,82 @@ implemented until the lead agrees.
      before extracting -> restart -> Continue -> the post window must
      show the REAL filename and extraction must proceed.**
   4. make.conf flow and log cleanliness unchanged (regression glance).
+- Live-check outcome (lead, 2027-01-02): items 1–2 confirmed; two
+  findings raised (see Current state) — superseded in practice by the
+  task-17 navigation model, which the lead confirmed the same day.
+
+### Round 5 — task 17: two-back navigation model for "The stage
+### file" + staged Continue + Ctrl+C resume
+
+- Status: **design CONFIRMED by the lead (2027-01-02); awaiting his
+  explicit go-ahead before the coder starts.** Origin: the lead's two
+  live-check findings on task 16 ("completed" marker, unreachable
+  make.conf) plus his proposed two-back solution; the lead confirmed
+  the manager's two open points (setup screens lose Back entirely;
+  a Continue item prevents dead ends) and refined them (below).
+- Lead-confirmed model (stage step ONLY; network/disks unchanged):
+  1. **Two-back model.** Start screen unchanged (Run / Shell escape /
+     Back → previous step with confirmation / Exit installer). Setup
+     screens (guarded window A, post-download window, window B) have
+     **no Back option** — forward-only within the step plus shell
+     escape; `b`/Esc ignored (re-show, like the quit key). The finish
+     screen's Back is renamed **"re-run: The stage file"** (same
+     behaviour: → this step's start screen). `show_result` is
+     wizard-level and shared, so the rename must be **scoped to the
+     stage step for now**; mechanism is the coder's judgment, the
+     reviewer verifies the scope. Promote to all steps later, once
+     proven (lead: future steps get the two-back model as standard,
+     extra backs per-step only if necessary).
+  2. **StepBack is no longer raised** from this step's screens (the
+     wizard keeps its catch for the other steps).
+  3. **Staged Continue** on the guarded window A — the lead's
+     refinement of the manager's proposal (a): Continue leads to the
+     next INCOMPLETE part of the step, not always the finish screen:
+     - nothing done yet → normal window A items (download/manual/
+       shell); no Continue needed;
+     - downloaded, not extracted → Continue → post-download window;
+     - extracted, make.conf not written → Continue → window B;
+     - ALL complete → Continue → finish screen stating the step is
+       already complete (then normal finish-screen behaviour:
+       Continue → next step).
+     Lead: this staged-resume pattern may become standard for future
+     steps; recorded as a pattern, per-step fit decided in those
+     rounds.
+  4. **Ctrl+C resume guarantee (lead requirement):** Ctrl+C cancels
+     the installer; on restart, "Run" from the start window must
+     resume at the correct sub-step. Known risk: `_record_state` is
+     in-memory only — mid-step flag updates (downloaded/extracted/
+     make_conf_written) would be lost if the process dies before the
+     next wizard `_save()`. The step must **persist its flags
+     immediately on every change** (mechanism the coder's judgment,
+     e.g. a save callback through ctx). Existing Ctrl+C behaviour to
+     keep: menus → quit-confirm; running command → interrupted
+     (rc 130), clean terminal state.
+  5. **Honest status line (manager consequence, flagged to the lead):**
+     the start screen's completed-status text ("running again redoes
+     this step") becomes false for the stage step under the new
+     model — re-entering a completed stage step only offers Continue.
+     The status line must become truthful per step (e.g. a Step
+     attribute); network/disks keep the redo wording.
+- Test obligations: adapt existing tests that assert a Back option on
+  a stage setup screen (SPEC change, not a weakening); new: staged
+  Continue for each flag state incl. all-complete → finish screen;
+  rename label scoped to the stage step; persist-immediately-on-
+  change (simulate a kill mid-step, restart, resume at the right
+  sub-step); truthful status line; suite green, record count. §8
+  real-backend render tests for any new long-free-text rendering.
+- Acceptance: suite green (record count); diff limited to stage.py,
+  wizard.py, ui.py (only if the rename plumbing needs it) and tests;
+  no artifacts; manager final check, commit to `dev`, push to origin.
+- Live-check items for the lead (after push):
+  1. Enter the stage step fresh → window A; no Back on any setup
+     screen; finish screen shows "re-run: The stage file".
+  2. Ctrl+C mid-step at several points (menu, during download,
+     during extract) → clean exit; restart → "Run" resumes at the
+     correct sub-step (no re-download offered after a successful one).
+  3. Complete the step, re-enter it → Continue → finish screen
+     "already complete" → Continue → next step.
+  4. Network/disks steps unchanged (regression glance).
 
 ### Round 4 — task 13: adaptive Back-to-partitioning summary +
 ### plain-backend EOF abort
