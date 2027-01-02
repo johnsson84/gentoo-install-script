@@ -26,7 +26,11 @@ filename warns but may be continued -- lead-approved).
 
 The post-download window offers the handbook extraction command
 (``tar xpvf ... --xattrs-include='*.*' --numeric-owner -C
-/mnt/gentoo``) or deleting the archive to start over. Setup window B
+/mnt/gentoo``) or deleting the archive to start over. Extraction is
+offered once per fresh ``/mnt/gentoo`` (lead's model, task 15): a
+successful extraction sets the ``extracted`` state flag and the window
+then only offers re-running "Preparing the disks" (which clears the
+flag) to extract again. Setup window B
 shows the computed :make.conf values and writes them **in place**
 (:func:`edit_makeconf`): ``COMMON_FLAGS`` gets ``-march=native``,
 ``MAKEOPTS`` is set to the lead-approved value (:func:`makeopts_value`:
@@ -51,6 +55,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -79,7 +84,24 @@ MIRRORS: tuple[tuple[str, str], ...] = (
 VARIANTS: tuple[str, ...] = ("desktop-openrc", "openrc")
 DEFAULT_VARIANT = "desktop-openrc"
 
-CHRONYD_CMD: tuple[str, ...] = ("chronyd", "-q")
+# The handbook's explicit server argument, as ONE argv element: the
+# argv list passes through subprocess without shell splitting, so the
+# spaces inside the element are fine (lead decision, 2027-01-02).
+CHRONYD_CMD: tuple[str, ...] = (
+    "chronyd", "-q", "server 0.gentoo.pool.ntp.org iburst")
+
+# Note shown with the pre/post-sync dates (lead decision, 2027-01-02):
+# the live image stays on UTC; no live timezone change is made.
+UTC_NOTE = ("Note: the live image runs UTC; the installed system's "
+            "timezone is set later in 'Configuring the system'.")
+
+# Guidance line of the guarded post-download window (task 15): once the
+# stage tree is extracted, the only way to extract again is a fresh
+# /mnt/gentoo -- i.e. re-running "Preparing the disks".
+EXTRACTION_GUARD_NOTE = (
+    "The stage file was already extracted. To extract again, re-run "
+    "'Preparing the disks' -- it recreates a fresh /mnt/gentoo."
+)
 LINKS_URL = "https://www.gentoo.org/downloads/mirrors/"
 STAGE_GLOB = "stage3-*.tar.xz"
 
@@ -304,6 +326,14 @@ def download_with_urllib(url: str, dest: Path) -> None:
             shutil.copyfileobj(response, out)
 
 
+def _size_text(path: Path) -> str:
+    """Human-readable size of a just-downloaded file (best effort)."""
+    try:
+        return human_size(path.stat().st_size)
+    except OSError:
+        return "size unknown"
+
+
 def _read_proc_mounts() -> str:
     return Path(MOUNTS_PATH).read_text(encoding="utf-8", errors="replace")
 
@@ -392,7 +422,14 @@ class StageFileStep(Step):
         stage_state: dict = {"variant": DEFAULT_VARIANT,
                              "mirror_base": MIRRORS[0][1],
                              "stage_file": None,
-                             "make_conf_written": False}
+                             "make_conf_written": False,
+                             # Lead's model (task 15): extraction is
+                             # offered once per fresh /mnt/gentoo. The
+                             # flag is inherited from any earlier run of
+                             # this step (so the guard survives step
+                             # re-entry) and cleared by the disks step
+                             # on successful completion.
+                             "extracted": self._prior_extracted(ctx)}
         self._record_state(ctx, stage_state)
         window = "A"
         while True:
@@ -450,6 +487,14 @@ class StageFileStep(Step):
         if ctx.state is not None:
             ctx.state.data["stage"] = dict(stage_state)
 
+    @staticmethod
+    def _prior_extracted(ctx: StepContext) -> bool:
+        """The persisted ``extracted`` flag from earlier stage runs."""
+        if ctx.state is None:
+            return False
+        prior = ctx.state.data.get("stage")
+        return bool(isinstance(prior, dict) and prior.get("extracted"))
+
     def _shell_escape(self, ctx: StepContext) -> None:
         runner.run_shell(suspend=ctx.suspended, dry_run=ctx.dry_run)
 
@@ -468,7 +513,8 @@ class StageFileStep(Step):
                                     dry_run=ctx.dry_run,
                                     suspend=ctx.suspended)
         after = datetime.now().isoformat(sep=" ", timespec="seconds")
-        _print_suspended([f"Date after time sync: {after}"], ctx.suspended)
+        _print_suspended([f"Date after time sync: {after}", UTC_NOTE],
+                         ctx.suspended)
         runner.log_message(
             f"chronyd -q exited with {result.returncode}; "
             f"date before: {before}; date after: {after}",
@@ -678,9 +724,14 @@ class StageFileStep(Step):
             argv = ["curl", "-f", "-L", "-o", str(dest), url]
         else:
             argv = None
+        started = time.monotonic()
         if argv is not None:
+            # log_output=False (task 15): wget/curl progress output stays
+            # on the terminal only; a short size/duration summary is
+            # logged after a successful download instead.
             result = runner.run_command(argv, log_path=log_path,
-                                        dry_run=False, suspend=ctx.suspended)
+                                        dry_run=False, suspend=ctx.suspended,
+                                        log_output=False)
             if result.returncode != 0:
                 return self._result(
                     ctx, returncode=result.returncode,
@@ -703,11 +754,13 @@ class StageFileStep(Step):
                     summary=[f"The in-process download failed: {exc}.",
                              "Retry, switch the mirror, or use 'Do it "
                              "manually (links)'."])
+        elapsed = time.monotonic() - started
         stage_state["stage_file"] = filename
         self._record_state(ctx, stage_state)
-        runner.log_message(f"stage file downloaded: {dest}",
-                           log_path=log_path, dry_run=ctx.dry_run,
-                           command=[self.id])
+        runner.log_message(
+            f"stage file downloaded: {dest} "
+            f"({_size_text(dest)}; took {elapsed:.1f} s)",
+            log_path=log_path, dry_run=ctx.dry_run, command=[self.id])
         return None
 
     # -- manual path (links) ----------------------------------------------------
@@ -832,6 +885,12 @@ class StageFileStep(Step):
         step navigation; extraction failures are handled by the caller
         via :meth:`_extract`, which returns the established failure
         :class:`RunResult`).
+
+        Re-extraction guard (task 15, lead's model): once the ``extracted``
+        flag is set, "Extract stage file" is NOT offered -- a guidance
+        line tells the user that extracting again requires re-running
+        "Preparing the disks" (which recreates a fresh /mnt/gentoo and
+        clears the flag).
         """
         name = stage_state.get("stage_file")
         shown = f"{self._stage_dir}/{name}" if name else "<stage file>"
@@ -842,19 +901,29 @@ class StageFileStep(Step):
             "--xattrs-include='*.*' --numeric-owner "
             f"-C {self._stage_dir}",
         ]
-        items = ["Extract stage file",
-                 "Delete stage file and download a new",
-                 "Shell escape", "Back"]
+        extracted = bool(stage_state.get("extracted"))
+        if extracted:
+            info.append(EXTRACTION_GUARD_NOTE)
+            items = ["Delete stage file and download a new",
+                     "Shell escape", "Back"]
+        else:
+            items = ["Extract stage file",
+                     "Delete stage file and download a new",
+                     "Shell escape", "Back"]
         while True:
             outcome = ctx.ui.show_menu(
                 (), "Stage file downloaded", items, info_lines=info,
                 selected=0, quit_hint=QUIT_HINT)
             if outcome.kind == "select" and outcome.index is not None:
-                if outcome.index == 0:
+                # Dispatch by label: the item list is guarded (3 items)
+                # or unguarded (4 items), so fixed indices would drift.
+                label = (items[outcome.index]
+                         if 0 <= outcome.index < len(items) else None)
+                if label == "Extract stage file":
                     return "extract"
-                if outcome.index == 1:
+                if label == "Delete stage file and download a new":
                     return "delete"
-                if outcome.index == 2:
+                if label == "Shell escape":
                     self._shell_escape(ctx)
                     continue
                 return "back"
@@ -917,8 +986,11 @@ class StageFileStep(Step):
         dest = Path(self._stage_dir) / name
         argv = ["tar", "xpvf", str(dest), "--xattrs-include=*.*",
                 "--numeric-owner", "-C", str(self._stage_dir)]
+        # log_output=False (task 15): tar's progress chatter stays on
+        # the terminal only; command + exit status are still logged.
         result = runner.run_command(argv, log_path=log_path,
-                                    dry_run=False, suspend=ctx.suspended)
+                                    dry_run=False, suspend=ctx.suspended,
+                                    log_output=False)
         if result.returncode != 0:
             return self._result(
                 ctx, returncode=result.returncode,
@@ -931,6 +1003,11 @@ class StageFileStep(Step):
         runner.log_message(f"stage file extracted into {self._stage_dir}",
                            log_path=log_path, dry_run=ctx.dry_run,
                            command=[self.id])
+        # Lead's model (task 15): the extraction guard is set here and
+        # lifted only by a successful "Preparing the disks" run, which
+        # clears this flag (see disks.py's _clear_stage_extracted_flag).
+        stage_state["extracted"] = True
+        self._record_state(ctx, stage_state)
         return None
 
     # -- window B (make.conf) ----------------------------------------------------
@@ -1057,6 +1134,7 @@ class StageFileStep(Step):
 __all__ = [
     "CHRONYD_CMD",
     "DEFAULT_VARIANT",
+    "EXTRACTION_GUARD_NOTE",
     "LINKS_URL",
     "MARCH_FLAG",
     "MIRRORS",
@@ -1076,5 +1154,6 @@ __all__ = [
     "parse_pointer_text",
     "pointer_url",
     "ram_gib_from_meminfo",
+    "UTC_NOTE",
     "stage_download_url",
 ]

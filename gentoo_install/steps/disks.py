@@ -27,6 +27,10 @@ The manual path drops to a shell (banner via :func:`runner.run_shell`)
 and, on return, asks whether to mark the step finished; confirming
 records ``state.data["disks"]["manual"] = True`` and returns success so
 the wizard marks the step completed.
+On every successful completion (default phase-2 path AND the manual
+path) the step also clears the stage step's ``extracted`` guard in
+``state.data["stage"]`` -- an intentional cross-step write (task 15):
+a fresh /mnt/gentoo means the stage file may be extracted again.
 
 Read-only data sources are injectable (``disk_fetcher`` /
 ``meminfo_reader`` / ``swaps_reader`` on :class:`DisksStep`) so tests run on fixtures only:
@@ -899,6 +903,26 @@ class DisksStep(Step):
     _clear_executed_claim = _clear_execution_claims
 
     @staticmethod
+    def _clear_stage_extracted_flag(ctx: StepContext) -> None:
+        """INTENTIONAL CROSS-STEP WRITE (Round 5 task 15, lead's model).
+
+        Extraction of the stage file is offered once per fresh
+        /mnt/gentoo. Completing THIS step -- the default phase-2 path or
+        the manual path -- recreates /mnt/gentoo, so the stage step's
+        ``extracted`` guard in ``state.data["stage"]`` is cleared here
+        and "The stage file"'s post-download window offers the
+        extraction again. Best effort: if the stage step never ran there
+        is no ``stage`` entry to clear, and that is fine. Only this one
+        key is touched; the rest of the stage state is left alone.
+        """
+        state = getattr(ctx, "state", None)
+        data = getattr(state, "data", None) if state is not None else None
+        if isinstance(data, dict):
+            stage = data.get("stage")
+            if isinstance(stage, dict):
+                stage["extracted"] = False
+
+    @staticmethod
     def _announce_for(command: list[str]) -> str | None:
         """Terminal announcement for cryptsetup prompts, else ``None``."""
         if len(command) >= 2 and command[0] == "cryptsetup":
@@ -1357,6 +1381,10 @@ class DisksStep(Step):
             "plan": [list(cmd) for cmd in plan], "partitioned": True,
             "executed": True,
         })
+        # Intentional cross-step write (task 15): a successful plan
+        # execution recreated /mnt/gentoo, so the stage step's extraction
+        # guard is lifted (see _clear_stage_extracted_flag).
+        self._clear_stage_extracted_flag(ctx)
         return self._result(
             ctx, returncode=0,
             message="gentoo-install disks: plan executed for "
@@ -1436,6 +1464,10 @@ class DisksStep(Step):
                                 "by hand in the shell. Later steps will not "
                                 "know the layout you made."):
             self._record_state(ctx, {"manual": True})
+            # Intentional cross-step write (task 15): disks done by hand
+            # means a fresh /mnt/gentoo, so the stage step's extraction
+            # guard is lifted too (see _clear_stage_extracted_flag).
+            self._clear_stage_extracted_flag(ctx)
             return self._result(
                 ctx, returncode=0,
                 message="gentoo-install disks: done manually by the user "

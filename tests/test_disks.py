@@ -1062,6 +1062,42 @@ class TestExecution(unittest.TestCase):
         self.assertNotIn("executed", state.data["disks"])
         self.assertIsNot(state.data["disks"].get("executed"), True)
 
+    def test_successful_completion_clears_stage_extracted_flag(self):
+        # Task 15 (intentional cross-step write): the default phase-2
+        # completion clears the stage step's extraction guard, so a
+        # fresh /mnt/gentoo may be extracted again.
+        state = State()
+        state.data["stage"] = {"variant": "desktop-openrc",
+                               "extracted": True, "stage_file": "x.tar.xz"}
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
+        result, fake, _printed = self._run(ui, state=state)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(state.data["stage"]["extracted"], False)
+        # Only that one key changed; the rest of the stage state survives.
+        self.assertEqual(state.data["stage"]["variant"], "desktop-openrc")
+        self.assertEqual(state.data["stage"]["stage_file"], "x.tar.xz")
+
+    def test_missing_stage_state_entry_is_not_created(self):
+        # Best effort: when the stage step never ran there is no "stage"
+        # entry, and clearing must not invent one.
+        state = State()
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0), SEL(0)])
+        result, fake, _printed = self._run(ui, state=state)
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("stage", state.data)
+
+    def test_failed_execution_does_not_clear_stage_extracted_flag(self):
+        # The guard is cleared only on a SUCCESSFUL completion; a failed
+        # plan execution leaves the stage state untouched.
+        state = State()
+        state.data["stage"] = {"extracted": True}
+        ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
+        result, fake, _printed = self._run(
+            ui, state=state,
+            fake=FakeDisksRunner(run_rc={("wipefs", "-a", "/dev/sda"): 2}))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(state.data["stage"]["extracted"], True)
+
     def test_partition_count_mismatch_stops_before_swap(self):
         ui = FakeDisksUI([SEL(0), SEL(6), SEL(0), SEL(0)])
         state = State()
@@ -2418,6 +2454,20 @@ class TestManualPath(unittest.TestCase):
         shell.assert_called_once()
         self.assertEqual(result.returncode, 0)
         self.assertEqual(state.data["disks"], {"manual": True})
+
+    def test_manual_completion_clears_stage_extracted_flag(self):
+        # Task 15: the manual path is a successful completion too, so it
+        # clears the stage step's extraction guard as well.
+        state = State()
+        state.data["stage"] = {"extracted": True, "stage_file": "x.tar.xz"}
+        ui = FakeDisksUI([SEL(1), SEL(0)])
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner, "run_shell", return_value=0):
+            result = self._step().run(make_ctx(tmp, ui, state=state))
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(state.data["disks"], {"manual": True})
+        self.assertEqual(state.data["stage"]["extracted"], False)
+        self.assertEqual(state.data["stage"]["stage_file"], "x.tar.xz")
 
     def test_manual_declined_returns_to_drive_screen(self):
         # Manual -> No -> drive screen again -> Back (3) -> StepBack

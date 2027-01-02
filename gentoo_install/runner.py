@@ -145,6 +145,7 @@ def run_command(
     suspend: SuspendFactory | None = None,
     announce: str | None = None,
     cwd: str | Path | None = None,
+    log_output: bool = True,
 ) -> RunResult:
     """Run ``argv``, appending output and exit code to the step log.
 
@@ -162,6 +163,13 @@ def run_command(
     handled or stored by this function. ``cwd`` (optional) runs the
     command in that working directory (Round 5: ``links`` must download
     into ``/mnt/gentoo``); ``None`` keeps the installer's own directory.
+
+    ``log_output`` (default ``True``) tees the streamed command output
+    into the step log, as usual. With ``log_output=False`` the ``>>>``
+    header, timestamp and exit code are STILL logged, but the streamed
+    output goes to the terminal only -- the opt-in for noisy tools whose
+    progress output would clutter the log (stage download / tar,
+    Round 5 task 15).
     """
     command = list(argv)
     if not command:
@@ -219,8 +227,9 @@ def run_command(
                         break
                     sys.stdout.write(char)
                     sys.stdout.flush()
-                    log.write(char)
-                    log.flush()
+                    if log_output:
+                        log.write(char)
+                        log.flush()
                 returncode = proc.wait()
             except KeyboardInterrupt:
                 proc.terminate()

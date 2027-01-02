@@ -59,12 +59,14 @@ A new manager session should be able to pick up from this file alone.
   **LIVE-CONFIRMED by the lead (2027-01-01): all four check items
   work** (default xfs → no notice; each one-side-btrfs layout →
   notice; Back pre-selected; both-btrfs → subvolumes, no notice).
-- **Current round:** Round 5 ("The stage file") — **implemented,
-  reviewed PASS (1 main + 1 fix attempt), manager final check passed,
-  pushed to `dev`, AWAITING the lead's live check** (2027-01-01).
-  See the Round 5 record below for the live-check items (chronyd on
-  the live image is the key one).
-- **Next step after Round 5 is live-confirmed:** WAIT for the lead's
+- **Current round:** Round 5 ("The stage file") — main implementation
+  live-check partially done (make.conf confirmed; chronyd/re-extract/
+  log items led to **task 15**, see below). Task 15 (chronyd server
+  arg + UTC note, re-extraction guard per lead's model, log clutter
+  fix) — **implemented, reviewer PASS first attempt (1 main, 0 fix
+  attempts), manager final check passed, pushed to `dev`, AWAITING
+  the lead's live check** (2027-01-02). Suite: 406 tests.
+- **Next step after task 15 is live-confirmed:** WAIT for the lead's
   next chapter write-up (he reads the handbook and proposes; manager
   checks + discusses; coder only on explicit go-ahead).
 - ~~WAIT for the lead's reply about the next chapter — he is reading the
@@ -1353,6 +1355,124 @@ implemented until the lead agrees.
      manual path (shows "Nothing was downloaded" instead of "links
      not found"); CRLF→LF normalisation of make.conf; em-dash in
      menu labels assumes UTF-8 terminal.
+- Lead live-check report (2027-01-02) — findings IN DISCUSSION:
+  - (5) make.conf edited correctly — CONFIRMED working.
+  - (2) OK; (4) not tested yet (next live run).
+  - (1) FINDING: chronyd exists on the live image, but date after
+    the step is one hour behind the lead's actual time (23:20 vs
+    00:20, Stockholm = UTC+1 in winter). Manager analysis: exactly
+    one hour = UTC-vs-CET display (live image shows UTC by default)
+    OR chronyd not adjusting at all — the implemented command is
+    bare `chronyd -q` (no server argument; the handbook uses
+    `chronyd -q 'server 0.gentoo.pool.ntp.org iburst'`), which only
+    syncs if the live image has a chrony config with servers.
+    Diagnostic for next live run: `TZ='Europe/Stockholm' date` after
+    the step (correct local time shown => clock right, display UTC).
+    **DECIDED (lead, 2027-01-02, "we can go on your proposal"):**
+    pass the handbook's explicit server argument
+    (`chronyd -q 'server 0.gentoo.pool.ntp.org iburst'`) so the sync
+    is deterministic, and leave the live image on UTC with a note in
+    the time-sync window ("live image runs UTC; the installed
+    system's timezone is set in Configuring the system"). No live
+    timezone change.
+  - **DECIDED (lead, 2027-01-02):** re-extraction guard follows the
+    LEAD'S model, manager agrees: extraction is possible once per
+    fresh /mnt/gentoo. After a successful extraction the post-download
+    window no longer offers "Extract stage file"; the only way to
+    extract again is to re-run Prepare the disks, which recreates a
+    fresh /mnt/gentoo. Manager's earlier proposal (a) (re-offer after
+    delete+new download) was rejected as pointless: the lead spotted
+    that delete→download→extract overwrites the same tree and is
+    equivalent to unguarded re-extraction. Consequence accepted by
+    the lead: re-running Prepare disks re-runs phase 1 (partitioning,
+    wipe warning) — safe this early, target disk holds only the stage
+    tree; in manual-disk mode the flag also clears (harmless: tar
+    overwrite semantics unchanged). Mechanism: disks step clears the
+    stage extraction flag on successful completion (cross-step state
+    write, documented).
+  - **DECIDED (lead, 2027-01-02, point 2):** download progress and
+    extraction progress must NOT clutter the step log (currently only
+    this step's log is affected; low priority but approved). Fix:
+    opt-in flag on run_command (e.g. `log_output=False`) used by the
+    stage download and tar commands only — command line + exit status
+    + short summary (download: file size/duration) still logged;
+    progress/verbose output stays on the terminal only. No global
+    change.
+  - All three fixes bundled as ONE task (Round 5 fix task, fresh
+    max-3 loop). **Lead started it ("start", 2027-01-02).**
+
+### Round 5 — task 15: live-check fixes (chronyd server arg,
+### re-extraction guard, log clutter)
+
+- Status: **pushed to `dev`, awaiting the lead's live check** — lead
+  go-ahead given ("start", 2027-01-02). Fresh max-3 loop used:
+  **1 main attempt, 0 fix attempts** (reviewer PASS first time).
+  Scope = the three DECIDED fixes in the lead live-check report
+  block above, nothing else (NITs stay recorded, not in scope).
+- Scope:
+  1. stage.py `CHRONYD_CMD` gains the handbook's explicit server
+     argument (`server 0.gentoo.pool.ntp.org iburst`); the time-sync
+     window gains a note line: live image runs UTC, the installed
+     system's timezone is set in "Configuring the system".
+  2. Re-extraction guard (lead's model): successful extraction sets an
+     `extracted` flag in the stage state; the post-download window then
+     hides "Extract stage file" and shows a guidance line (re-run
+     Prepare the disks for a fresh /mnt/gentoo to extract again); the
+     disks step clears the flag on every successful completion
+     (default and manual paths — documented cross-step write).
+  3. runner.py `run_command` gains an opt-in `log_output` flag
+     (default True = current behaviour); the stage download (wget/curl)
+     and tar extraction commands pass `log_output=False`: command line
+     + exit status + short summary (download: size/duration) still
+     logged, progress/verbose output terminal-only.
+  4. Tests for all three (menu-shape/flag lifecycle, render test per
+     AGENTS.md §8 where a screen changes, log-content assertions);
+     suite stays green.
+- Acceptance: suite green (record count); no artifacts; diff limited to
+  stage.py, runner.py, disks.py + tests; nothing else changed.
+- Worker cycle (2027-01-02):
+  - Coder (session `23863ee4`, archived after commit): implemented
+    all three fixes + tests. Suite **392 → 406** (+14: 8 stage,
+    4 disks, 2 runner), all passing.
+  - Reviewer (session `854a9993`, archived after commit):
+    **overall PASS, no open findings, no fix attempt needed.**
+    Verified per-fix with file:line evidence; confirmed the coder's
+    six notes (flag inheritance at step entry, dry-run records no
+    claims, label-based dispatch, disks clear on both rc-0 paths
+    only, download summary covers all three download routes, no
+    scope creep); confirmed the adapted test was not weakened; the
+    §8 render test drives the real CursesUI and would catch the
+    task-11/12 dropping failure mode.
+- Manager final check: **passed** (2027-01-02) — diff stat matches
+  the expected seven files; 406 tests OK; no artifacts; key spots
+  spot-checked (CHRONYD_CMD stage.py:90, UTC_NOTE :95, log_output
+  runner.py:148, flag set stage.py:1009 / seeded :432 /
+  _prior_extracted :496, disks clear :906 called at :1387 and
+  :1469 — both rc-0 paths only).
+- Cosmetic NITs recorded (reviewer; no action, lead may revisit):
+    1. The guarded post-download menu pre-highlights "Delete stage
+       file and download a new" (selected=0 pattern) — mildly
+       destructive action as default selection; harmless.
+    2. The guarded window still shows the "Extraction command:
+       tar xpvf ..." info line while extraction is hidden —
+       informative, mildly confusing.
+- Live-check items for the lead (task 15):
+  1. Time sync now uses the explicit handbook server argument — the
+     clock should be right; remember the live image DISPLAYS UTC by
+     design (the new note line says so); compare against your phone,
+     not the wall clock, if the live image shows UTC.
+  2. Re-extraction guard: after a successful extraction "Extract
+     stage file" disappears from the post-download window (guidance
+     line instead); after re-running Prepare the disks (successful
+     completion, default or manual path) extraction is offered again.
+     Note: this changes old live-check item 4 — with the guard, the
+     delete-then-extract graceful-failure path only applies before
+     the first successful extraction.
+  3. Stage step log: no more wget progress / tar file-list spam —
+     only command lines, exit codes and the new download summary
+     (size + duration).
+  4. The two cosmetic NITs above — glance at them; if they bother
+     you they become part of the next task (not started unprompted).
 
 ### Round 4 — task 13: adaptive Back-to-partitioning summary +
 ### plain-backend EOF abort

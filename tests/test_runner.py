@@ -104,6 +104,41 @@ class TestRunCommand(unittest.TestCase):
             self.assertIn("line one", log_text)
             self.assertIn("line two", log_text)
 
+    def test_log_output_false_keeps_output_out_of_the_log(self):
+        # Task 15 FIX 3: opt-in log_output=False -- the header, timestamp
+        # and exit code are still logged, but the streamed output goes
+        # to the terminal ONLY.
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                result = runner.run_command(["some-tool", "--flag"],
+                                           log_path=Path(tmp) / "step.log",
+                                           log_output=False)
+            self.assertEqual(result.returncode, 3)
+            # The output still streams to the real terminal ...
+            self.assertEqual(buf.getvalue(),
+                             ">>> some-tool --flag\nline one\nline two\n")
+            # ... but only the header and exit status land in the log.
+            log_text = result.log_path.read_text(encoding="utf-8")
+            self.assertIn(">>> some-tool --flag", log_text)
+            self.assertIn("# exit code: 3", log_text)
+            self.assertNotIn("line one", log_text)
+            self.assertNotIn("line two", log_text)
+
+    def test_log_output_defaults_to_true(self):
+        # Default keeps the current behaviour: output is teed into the log.
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runner.subprocess, "Popen", FakePopen):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                result = runner.run_command(["some-tool", "--flag"],
+                                           log_path=Path(tmp) / "step.log")
+            log_text = result.log_path.read_text(encoding="utf-8")
+            self.assertIn(">>> some-tool --flag", log_text)
+            self.assertIn("line one", log_text)
+            self.assertIn("line two", log_text)
+
     def test_streams_char_by_char_and_surfaces_prompt_without_newline(self):
         class PromptPopen(FakePopen):
             # A cryptsetup-style prompt with NO trailing newline, then
